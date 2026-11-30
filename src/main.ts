@@ -2,6 +2,9 @@ import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
+import express from 'express';
+import path from 'node:path';
+import fs from 'node:fs';
 import { AppModule } from './app.module.js';
 import { GlobalHttpExceptionFilter } from './common/http-exception.filter.js';
 import { TelegramWebhookService } from './telegram/telegram-webhook.service.js';
@@ -16,6 +19,28 @@ async function bootstrap() {
     }),
   );
   app.use(cookieParser());
+
+  // Local storage: ensure uploads directory and subdirectories exist
+  const uploadsDir = path.join(process.cwd(), 'uploads');
+  fs.mkdirSync(path.join(uploadsDir, 'products'), { recursive: true });
+  fs.mkdirSync(path.join(uploadsDir, 'receipts'), { recursive: true });
+  fs.mkdirSync(path.join(uploadsDir, 'face'), { recursive: true });
+
+  // Serve static assets from /uploads
+  app.use('/uploads', express.static(uploadsDir));
+  app.use('/api/uploads', express.static(uploadsDir));
+
+  // Serve direct sub-routes as requested (/products, /recipient, /receipts, /face)
+  app.use('/products', express.static(path.join(uploadsDir, 'products')));
+  app.use('/api/products', express.static(path.join(uploadsDir, 'products')));
+
+  app.use('/receipts', express.static(path.join(uploadsDir, 'receipts')));
+  app.use('/recipient', express.static(path.join(uploadsDir, 'receipts')));
+  app.use('/api/receipts', express.static(path.join(uploadsDir, 'receipts')));
+  app.use('/api/recipient', express.static(path.join(uploadsDir, 'receipts')));
+
+  app.use('/face', express.static(path.join(uploadsDir, 'face')));
+  app.use('/api/face', express.static(path.join(uploadsDir, 'face')));
 
   const configuredOrigins = (process.env.FRONTEND_URL || '')
     .split(',')

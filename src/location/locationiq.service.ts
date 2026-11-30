@@ -107,9 +107,7 @@ export class LocationIqService {
     const dLon = toRad(lon2 - lon1);
     const a =
       Math.sin(dLat / 2) ** 2 +
-      Math.cos(toRad(lat1)) *
-        Math.cos(toRad(lat2)) *
-        Math.sin(dLon / 2) ** 2;
+      Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
     return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
   }
 
@@ -119,12 +117,7 @@ export class LocationIqService {
     destLat: number,
     destLon: number,
   ): Promise<{ distanceKm: number; durationMinutes: number }> {
-    const fallbackKm = this.haversineKm(
-      originLat,
-      originLon,
-      destLat,
-      destLon,
-    );
+    const fallbackKm = this.haversineKm(originLat, originLon, destLat, destLon);
     const fallbackDuration = Math.max(1, Math.round((fallbackKm / 25) * 60));
 
     if (!this.apiKey) {
@@ -152,7 +145,8 @@ export class LocationIqService {
         if (Number.isFinite(distanceKm) && distanceKm > 0) {
           return {
             distanceKm,
-            durationMinutes: Math.round(Number(route.duration) / 60) || fallbackDuration,
+            durationMinutes:
+              Math.round(Number(route.duration) / 60) || fallbackDuration,
           };
         }
       }

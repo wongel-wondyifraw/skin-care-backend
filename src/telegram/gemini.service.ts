@@ -423,8 +423,8 @@ export class GeminiService {
         const usable = Boolean(obj.usable);
         return {
           usable,
-          code: obj.code != null ? String(obj.code) : null,
-          reason: obj.reason != null ? String(obj.reason) : null,
+          code: typeof obj.code === 'string' ? obj.code : null,
+          reason: typeof obj.reason === 'string' ? obj.reason : null,
         };
       }
     } catch {
@@ -506,7 +506,7 @@ export class GeminiService {
       }>;
     }) => {
       const result = await model.generateContent(parts);
-      const response = await result.response;
+      const response = result.response;
       return String(response.text() || '');
     };
 
@@ -537,8 +537,7 @@ export class GeminiService {
           );
           return text;
         } catch (fbErr) {
-          const fbMsg =
-            fbErr instanceof Error ? fbErr.message : String(fbErr);
+          const fbMsg = fbErr instanceof Error ? fbErr.message : String(fbErr);
           this.logger.warn(
             `${opts.label}: Gemini fallback model failed — ${fbMsg}`,
           );
@@ -689,7 +688,7 @@ If no transaction number is found, set transactionNumber to null.`;
             prompt,
             {
               inlineData: {
-                data: buffer!.toString('base64'),
+                data: buffer.toString('base64'),
                 mimeType,
               },
             },
@@ -732,13 +731,6 @@ If no transaction number is found, set transactionNumber to null.`;
     confidence: 'high' | 'medium' | 'low';
     signals: string[];
   } {
-    const empty = {
-      bank: 'unknown' as const,
-      transactionNumber: null,
-      confidence: 'low' as const,
-      signals: [] as string[],
-    };
-
     let parsed: Record<string, unknown> | null = null;
     try {
       const cleaned = raw
@@ -764,15 +756,26 @@ If no transaction number is found, set transactionNumber to null.`;
     let tx: string | null = null;
 
     if (parsed) {
-      const b = String(parsed.bank || '').toLowerCase();
+      const b =
+        typeof parsed.bank === 'string' ? parsed.bank.toLowerCase() : '';
       if (b === 'cbe' || b === 'bank') bank = 'cbe';
       else if (b === 'telebirr') bank = 'telebirr';
-      const c = String(parsed.confidence || '').toLowerCase();
+      const c =
+        typeof parsed.confidence === 'string'
+          ? parsed.confidence.toLowerCase()
+          : '';
       if (c === 'high' || c === 'medium' || c === 'low') confidence = c;
       if (Array.isArray(parsed.signals)) {
-        signals = parsed.signals.map((s) => String(s)).slice(0, 8);
+        signals = parsed.signals
+          .filter((s): s is string => typeof s === 'string')
+          .slice(0, 8);
       }
-      tx = this.normalizeExtractedTx(String(parsed.transactionNumber ?? ''));
+      const rawTx =
+        typeof parsed.transactionNumber === 'string' ||
+        typeof parsed.transactionNumber === 'number'
+          ? String(parsed.transactionNumber)
+          : '';
+      tx = this.normalizeExtractedTx(rawTx);
     } else {
       tx = this.normalizeExtractedTx(raw);
     }

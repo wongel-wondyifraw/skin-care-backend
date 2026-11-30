@@ -8,6 +8,7 @@ import { AdminUser } from './admin-user/admin-user.entity.js';
 import { SkinType } from './skin-type/skin-type.entity.js';
 import { Category } from './category/category.entity.js';
 import { Product } from './product/product.entity.js';
+import { ProductVariant } from './product/product-variant.entity.js';
 import { Customer } from './customer/customer.entity.js';
 import { CustomerMessage } from './customer/customer-message.entity.js';
 import { SkinAnalysis } from './skin-analysis/skin-analysis.entity.js';
@@ -44,6 +45,7 @@ import { LocationModule } from './location/location.module.js';
       SkinType,
       Category,
       Product,
+      ProductVariant,
       Customer,
       CustomerMessage,
       SkinAnalysis,
@@ -71,6 +73,7 @@ import { LocationModule } from './location/location.module.js';
               SkinType,
               Category,
               Product,
+              ProductVariant,
               Customer,
               CustomerMessage,
               SkinAnalysis,
@@ -100,6 +103,7 @@ import { LocationModule } from './location/location.module.js';
             SkinType,
             Category,
             Product,
+            ProductVariant,
             Customer,
             CustomerMessage,
             SkinAnalysis,

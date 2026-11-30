@@ -250,8 +250,7 @@ export class SettingsService {
         .filter((b) => b.toKm > b.fromKm && b.fee >= 0)
         .sort((a, b) => a.fromKm - b.fromKm);
       const maxRadiusKm =
-        Number(parsed.maxRadiusKm) ||
-        Math.max(...bands.map((b) => b.toKm), 30);
+        Number(parsed.maxRadiusKm) || Math.max(...bands.map((b) => b.toKm), 30);
       return { bands, maxRadiusKm };
     }
 

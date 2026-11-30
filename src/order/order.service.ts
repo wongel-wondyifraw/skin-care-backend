@@ -4,12 +4,19 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  OnModuleInit,
   forwardRef,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository, MoreThanOrEqual, In } from 'typeorm';
-import { Order, OrderStatus, FulfilmentType, PaymentStage } from './order.entity.js';
+import {
+  Order,
+  OrderStatus,
+  FulfilmentType,
+  PaymentStage,
+} from './order.entity.js';
 import { Product } from '../product/product.entity.js';
+import { ProductVariant } from '../product/product-variant.entity.js';
 import { Customer } from '../customer/customer.entity.js';
 import { TelegramService } from '../telegram/telegram.service.js';
 import { NotificationService } from '../notification/notification.service.js';
@@ -45,7 +52,7 @@ export interface CreateOrderCustomerOptions {
 }
 
 @Injectable()
-export class OrderService {
+export class OrderService implements OnModuleInit {
   private readonly logger = new Logger(OrderService.name);
 
   constructor(
@@ -53,6 +60,8 @@ export class OrderService {
     private readonly orderRepository: Repository<Order>,
     @InjectRepository(Product)
     private readonly productRepository: Repository<Product>,
+    @InjectRepository(ProductVariant)
+    private readonly variantRepository: Repository<ProductVariant>,
     @InjectRepository(Customer)
     private readonly customerRepository: Repository<Customer>,
     private readonly dataSource: DataSource,
@@ -67,11 +76,32 @@ export class OrderService {
     private readonly geminiService: GeminiService,
   ) {}
 
+  async onModuleInit() {
+    try {
+      await this.dataSource.query(`
+        ALTER TABLE orders
+        ADD COLUMN IF NOT EXISTS "variantId" uuid NULL
+      `);
+      await this.dataSource.query(`
+        ALTER TABLE orders
+        ADD COLUMN IF NOT EXISTS "variantLabel" character varying(80) NULL
+      `);
+      await this.dataSource.query(`
+        CREATE INDEX IF NOT EXISTS "IDX_orders_variantId" ON orders ("variantId")
+      `);
+    } catch (err) {
+      this.logger.warn(
+        `Order schema ensure skipped/failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
   private hydrateQuery() {
     return this.orderRepository
       .createQueryBuilder('order')
       .leftJoinAndSelect('order.customer', 'customer')
       .leftJoinAndSelect('order.product', 'product')
+      .leftJoinAndSelect('order.variant', 'variant')
       .leftJoinAndSelect('order.pickupLocation', 'pickupLocation')
       .orderBy('order.createdAt', 'DESC');
   }
@@ -137,7 +167,7 @@ export class OrderService {
         ...order,
         amountPaid:
           Number(order.amountPaid) || Number(order.advancePaymentAmount) || 0,
-      } as Order);
+      });
       return rem <= 0.01 ? 'full' : 'partial';
     }
     return 'unpaid';
@@ -215,7 +245,11 @@ export class OrderService {
    */
   async createForCustomer(
     customerId: string,
-    items: { productId: string; quantity: number }[],
+    items: {
+      productId: string;
+      variantId?: string | null;
+      quantity: number;
+    }[],
     options?: CreateOrderCustomerOptions | string | null,
   ): Promise<Order[]> {
     if (!items?.length) {
@@ -246,10 +280,13 @@ export class OrderService {
       product: Product;
       quantity: number;
       unitPrice: number;
+      variantId?: string | null;
+      variantLabel?: string | null;
     }[] = [];
     const productIds = items.map((line) => line.productId);
     const products = await this.productRepository.find({
       where: { id: In(productIds) },
+      relations: { variants: true },
     });
     const productById = new Map(products.map((p) => [p.id, p]));
 
@@ -266,13 +303,44 @@ export class OrderService {
         throw new NotFoundException(`Product ${line.productId} not found`);
       }
 
-      const unitPrice = effectiveUnitPrice(
-        product.price,
-        product.discountPercent,
-        product.discountEndsAt,
-      );
+      let variantLabel: string | null = null;
+      let unitPrice: number;
+      const variant = line.variantId
+        ? product.variants?.find((v) => v.id === line.variantId)
+        : null;
+
+      if (line.variantId && !variant) {
+        throw new NotFoundException(
+          `Selected variant not found for ${product.name}`,
+        );
+      }
+
+      if (variant) {
+        variantLabel = variant.label;
+        const adjustedPrice = Math.max(
+          0,
+          (Number(product.price) || 0) + (Number(variant.priceAdjustment) || 0),
+        );
+        unitPrice = effectiveUnitPrice(
+          adjustedPrice,
+          product.discountPercent,
+          product.discountEndsAt,
+        );
+      } else {
+        unitPrice = effectiveUnitPrice(
+          product.price,
+          product.discountPercent,
+          product.discountEndsAt,
+        );
+      }
       subtotal += unitPrice * quantity;
-      productInfos.push({ product, quantity, unitPrice });
+      productInfos.push({
+        product,
+        quantity,
+        unitPrice,
+        variantId: variant?.id ?? null,
+        variantLabel,
+      });
     }
 
     const grandTotal = subtotal + deliveryFee;
@@ -341,7 +409,7 @@ export class OrderService {
           ? Math.round((lineCost + lineDeliveryFee) * 0.5 * 100) / 100
           : 0;
 
-      let paymentStage: PaymentStage = cartPaid.paymentStage;
+      const paymentStage: PaymentStage = cartPaid.paymentStage;
       // Credit the real bank amount across lines (e.g. 60% paid → 40% remaining)
       let amountPaid: number;
       if (cartPaid.paymentStage === 'full') {
@@ -363,14 +431,15 @@ export class OrderService {
           (sum, o) => sum + (Number(o.amountPaid) || 0),
           0,
         );
-        amountPaid =
-          Math.round((cartPaid.amountPaid - prior) * 100) / 100;
+        amountPaid = Math.round((cartPaid.amountPaid - prior) * 100) / 100;
         amountPaid = Math.max(0, Math.min(lineTotal, amountPaid));
       }
 
       const order = await this.create({
         customerId,
         productId: product.id,
+        variantId: productInfos[i].variantId ?? null,
+        variantLabel: productInfos[i].variantLabel ?? null,
         cost: unitPrice,
         quantity,
         deliveryAddress: opts.deliveryAddress ?? null,
@@ -389,8 +458,7 @@ export class OrderService {
         paymentEvidence: extractedTxId,
         paymentSubmittedAt: new Date(),
         paymentVerifiedAt: new Date(),
-        balanceVerifiedAt:
-          paymentStage === 'full' ? new Date() : null,
+        balanceVerifiedAt: paymentStage === 'full' ? new Date() : null,
         verifyEtRequestId: verifyResult.requestId ?? null,
         verifyEtStatus: verifyResult.outcome,
         verifyEtRawResponse: verifyResult.rawResponse ?? null,
@@ -431,6 +499,8 @@ export class OrderService {
   async create(data: {
     customerId: string;
     productId: string;
+    variantId?: string | null;
+    variantLabel?: string | null;
     cost: number;
     quantity: number;
     deliveryAddress?: string | null;
@@ -465,23 +535,50 @@ export class OrderService {
     }
 
     const savedId = await this.dataSource.transaction(async (em) => {
-      const reserved = await em
-        .createQueryBuilder()
-        .update(Product)
-        .set({ stock: () => `stock - ${quantity}` })
-        .where('id = :id AND stock >= :qty', {
-          id: data.productId,
-          qty: quantity,
-        })
-        .execute();
+      if (data.variantId) {
+        const variantReserved = await em
+          .createQueryBuilder()
+          .update(ProductVariant)
+          .set({ stock: () => `stock - ${quantity}` })
+          .where('id = :vid AND stock >= :qty', {
+            vid: data.variantId,
+            qty: quantity,
+          })
+          .execute();
 
-      if (!reserved.affected) {
-        throw new BadRequestException('Insufficient stock');
+        if (!variantReserved.affected) {
+          throw new BadRequestException(
+            'Insufficient stock for selected variant',
+          );
+        }
+
+        await em
+          .createQueryBuilder()
+          .update(Product)
+          .set({ stock: () => `stock - ${quantity}` })
+          .where('id = :id', { id: data.productId })
+          .execute();
+      } else {
+        const reserved = await em
+          .createQueryBuilder()
+          .update(Product)
+          .set({ stock: () => `stock - ${quantity}` })
+          .where('id = :id AND stock >= :qty', {
+            id: data.productId,
+            qty: quantity,
+          })
+          .execute();
+
+        if (!reserved.affected) {
+          throw new BadRequestException('Insufficient stock');
+        }
       }
 
       const order = em.create(Order, {
         customerId: data.customerId,
         productId: data.productId,
+        variantId: data.variantId ?? null,
+        variantLabel: data.variantLabel ?? null,
         cost: data.cost,
         quantity,
         deliveryAddress: data.deliveryAddress?.trim() || null,
@@ -544,7 +641,7 @@ export class OrderService {
           ? Number(order.advancePaymentAmount) || 0
           : 0),
       paymentStage: stage,
-    } as Order);
+    });
 
     const isBalancePay =
       (order.status === 'confirmed' || order.status === 'delivered') &&
@@ -675,7 +772,10 @@ export class OrderService {
   /** Admin verifies advance payment → confirmed + partial (or full if known) */
   async verifyPayment(orderId: string): Promise<Order> {
     const order = await this.findOne(orderId);
-    if (order.status !== 'payment_submitted' && order.status !== 'awaiting_payment') {
+    if (
+      order.status !== 'payment_submitted' &&
+      order.status !== 'awaiting_payment'
+    ) {
       throw new BadRequestException(
         `Order is ${order.status}; only submitted payments can be verified`,
       );
@@ -716,7 +816,11 @@ export class OrderService {
     if (stage === 'full') {
       return order;
     }
-    if (stage !== 'partial' && order.status !== 'confirmed' && order.status !== 'delivered') {
+    if (
+      stage !== 'partial' &&
+      order.status !== 'confirmed' &&
+      order.status !== 'delivered'
+    ) {
       throw new BadRequestException(
         'Only half-payment verified orders can be marked fully paid',
       );
@@ -728,7 +832,11 @@ export class OrderService {
     if (!order.paymentVerifiedAt) {
       order.paymentVerifiedAt = new Date();
     }
-    if (order.status === 'awaiting_payment' || order.status === 'payment_submitted' || order.status === 'pending') {
+    if (
+      order.status === 'awaiting_payment' ||
+      order.status === 'payment_submitted' ||
+      order.status === 'pending'
+    ) {
       order.status = 'confirmed';
     }
     await this.orderRepository.save(order);
@@ -837,9 +945,7 @@ export class OrderService {
     let extractedTxId: string;
 
     if (/^https?:\/\//i.test(raw)) {
-      let receipt: Awaited<
-        ReturnType<GeminiService['extractReceiptPayment']>
-      >;
+      let receipt: Awaited<ReturnType<GeminiService['extractReceiptPayment']>>;
       try {
         receipt = await this.geminiService.extractReceiptPayment({ url: raw });
       } catch (err) {
@@ -1009,10 +1115,13 @@ export class OrderService {
     const product = order.product?.name ?? 'Product';
     const qty = order.quantity ?? 1;
     const expected = order.expectedDeliveryDate
-      ? `3–5 days (${new Date(order.expectedDeliveryDate).toLocaleDateString('en-US', {
-          month: 'short',
-          day: 'numeric',
-        })})`
+      ? `3–5 days (${new Date(order.expectedDeliveryDate).toLocaleDateString(
+          'en-US',
+          {
+            month: 'short',
+            day: 'numeric',
+          },
+        )})`
       : '3–5 days';
     const location =
       order.fulfilmentType === 'pickup'
@@ -1110,8 +1219,7 @@ export class OrderService {
       );
 
       const cartTotal =
-        orderTotal ??
-        orders.reduce((sum, o) => sum + this.lineTotal(o), 0);
+        orderTotal ?? orders.reduce((sum, o) => sum + this.lineTotal(o), 0);
 
       for (const stub of orders) {
         const order = await this.findOne(stub.id);
@@ -1258,7 +1366,6 @@ export class OrderService {
     return s;
   }
 
-
   /**
    * Update order status.
    * Restores reserved stock on cancel.
@@ -1278,6 +1385,13 @@ export class OrderService {
     const qty = Math.max(1, order.quantity ?? 1);
 
     if (status === 'cancelled' && order.stockReserved) {
+      if (order.variantId) {
+        await this.variantRepository.increment(
+          { id: order.variantId },
+          'stock',
+          qty,
+        );
+      }
       await this.productRepository.increment(
         { id: order.productId },
         'stock',
@@ -1287,6 +1401,14 @@ export class OrderService {
     }
 
     if (status === 'delivered' && !order.stockReserved) {
+      if (order.variantId) {
+        await this.variantRepository
+          .createQueryBuilder()
+          .update(ProductVariant)
+          .set({ stock: () => `GREATEST(stock - ${qty}, 0)` })
+          .where('id = :id', { id: order.variantId })
+          .execute();
+      }
       const deducted = await this.productRepository
         .createQueryBuilder()
         .update(Product)
@@ -1354,10 +1476,13 @@ export class OrderService {
     if (telegramId == null) return;
 
     const expected = first.expectedDeliveryDate
-      ? `3–5 days (${new Date(first.expectedDeliveryDate).toLocaleDateString('en-US', {
-          month: 'short',
-          day: 'numeric',
-        })})`
+      ? `3–5 days (${new Date(first.expectedDeliveryDate).toLocaleDateString(
+          'en-US',
+          {
+            month: 'short',
+            day: 'numeric',
+          },
+        )})`
       : '3–5 days';
     const location =
       first.fulfilmentType === 'pickup'
@@ -1460,7 +1585,8 @@ export class OrderService {
   private async notifyAdminsPaymentVerified(order: Order): Promise<void> {
     const customer = order.customer?.fullName ?? 'Customer';
     const product = order.product?.name ?? 'Product';
-    const stage = order.paymentStage === 'full' ? 'Fully paid' : 'Half payment verified';
+    const stage =
+      order.paymentStage === 'full' ? 'Fully paid' : 'Half payment verified';
     const method =
       order.paymentMethod === 'telebirr'
         ? 'Telebirr'

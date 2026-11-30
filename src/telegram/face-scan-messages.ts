@@ -1,4 +1,7 @@
-import type { FaceScanInfraKind, FaceScanRejectCode } from './face-scan.types.js';
+import type {
+  FaceScanInfraKind,
+  FaceScanRejectCode,
+} from './face-scan.types.js';
 
 const REJECT_MESSAGES: Record<FaceScanRejectCode, string> = {
   no_face:
@@ -16,10 +19,8 @@ const REJECT_MESSAGES: Record<FaceScanRejectCode, string> = {
 };
 
 const INFRA_MESSAGES: Record<FaceScanInfraKind, string> = {
-  download:
-    'Couldn’t download that photo from Telegram. Please send it again.',
-  gemini:
-    'Analysis is temporarily unavailable. Please try again in a minute.',
+  download: 'Couldn’t download that photo from Telegram. Please send it again.',
+  gemini: 'Analysis is temporarily unavailable. Please try again in a minute.',
   storage:
     'We analyzed your photo but couldn’t save the scan. Your advice may still appear — if not, please try once more.',
   unknown: 'Something went wrong on our side. Please try again in a moment.',

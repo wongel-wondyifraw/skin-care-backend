@@ -21,8 +21,7 @@ export type FaceScanPreflightReject = {
 };
 
 export type FaceScanPreflightResult =
-  | FaceScanPreflightOk
-  | FaceScanPreflightReject;
+  FaceScanPreflightOk | FaceScanPreflightReject;
 
 /**
  * Cheap local checks before calling Gemini.

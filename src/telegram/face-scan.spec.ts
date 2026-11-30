@@ -136,9 +136,7 @@ describe('GeminiService.parseFaceScanGate', () => {
     expect(svc.parseFaceScanGate('PHOTO_OK\nObserved\n- acne').usable).toBe(
       true,
     );
-    expect(svc.parseFaceScanGate('PHOTO_UNCLEAR\nToo dark').usable).toBe(
-      false,
-    );
+    expect(svc.parseFaceScanGate('PHOTO_UNCLEAR\nToo dark').usable).toBe(false);
   });
 
   it('treats advice-like text as usable when JSON missing', () => {

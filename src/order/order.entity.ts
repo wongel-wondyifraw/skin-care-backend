@@ -9,6 +9,7 @@ import {
 } from 'typeorm';
 import { Customer } from '../customer/customer.entity.js';
 import { Product } from '../product/product.entity.js';
+import { ProductVariant } from '../product/product-variant.entity.js';
 import { PickupLocation } from '../pickup-location/pickup-location.entity.js';
 
 export type OrderStatus =
@@ -44,6 +45,18 @@ export class Order {
   @ManyToOne(() => Product, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'productId' })
   product: Product;
+
+  @Index()
+  @Column({ nullable: true })
+  variantId: string | null;
+
+  @ManyToOne(() => ProductVariant, { nullable: true, onDelete: 'SET NULL' })
+  @JoinColumn({ name: 'variantId' })
+  variant: ProductVariant | null;
+
+  /** Snapshot of the variant label at order time */
+  @Column({ type: 'varchar', length: 80, nullable: true })
+  variantLabel: string | null;
 
   /** Unit price at the time of order */
   @Column({ type: 'decimal', precision: 10, scale: 2 })

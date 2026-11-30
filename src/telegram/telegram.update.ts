@@ -1,5 +1,7 @@
 import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { Action, Command, Ctx, On, Start, Update } from 'nestjs-telegraf';
 import { Context } from 'telegraf';
 import { Message } from 'telegraf/types';
@@ -41,8 +43,8 @@ type ReplyButton = { text: string; web_app?: { url: string } };
 /** Sticky submenu after tapping Products (fallback when Mini App URL is unset) */
 const PRODUCTS_KEYBOARD = {
   keyboard: [
-    [{ text: 'Recommended'}, { text: 'Categories'}],
-    [{ text: 'Search Product'}, { text: 'Back'}],
+    [{ text: 'Recommended' }, { text: 'Categories' }],
+    [{ text: 'Search Product' }, { text: 'Back' }],
   ],
   resize_keyboard: true,
 };
@@ -100,7 +102,7 @@ export class TelegramUpdate {
   private menuKey(text: string): string {
     return text
       .replace(/\p{Extended_Pictographic}/gu, '')
-      .replace(/[\uFE0F\u200D◀▶]/g, '')
+      .replace(/\uFE0F|\u200D|[◀▶]/gu, '')
       .replace(/\s+/g, ' ')
       .trim()
       .toLowerCase();
@@ -119,9 +121,7 @@ export class TelegramUpdate {
   /** Main user reply keyboard — Order Now opens the Mini App when configured. */
   private userKeyboard(telegramId?: number) {
     return {
-      keyboard: [
-        [this.productsButton(telegramId)],
-      ],
+      keyboard: [[this.productsButton(telegramId)]],
       resize_keyboard: true,
     };
   }
@@ -129,12 +129,12 @@ export class TelegramUpdate {
   private adminKeyboard(telegramId?: number) {
     return {
       keyboard: [
-        [{ text: 'Profile'}, { text: 'Recommended'}],
-        [{ text: 'Scan Face'}, this.productsButton(telegramId)],
-        [{ text: 'My Orders'}],
-        [{ text: 'Customers'}, { text: 'Orders'}],
-        [{ text: 'Web Catalog'}, { text: 'Settings'}],
-        [{ text: 'Logout'}],
+        [{ text: 'Profile' }, { text: 'Recommended' }],
+        [{ text: 'Scan Face' }, this.productsButton(telegramId)],
+        [{ text: 'My Orders' }],
+        [{ text: 'Customers' }, { text: 'Orders' }],
+        [{ text: 'Web Catalog' }, { text: 'Settings' }],
+        [{ text: 'Logout' }],
       ],
       resize_keyboard: true,
     };
@@ -185,9 +185,9 @@ export class TelegramUpdate {
   async onSupportCommand(@Ctx() ctx: Context) {
     const phone = await this.settingsService.getSupportPhone();
     await ctx.reply(
-      `*Customer Support — Medaf Skin Care*\n\n`+
-        `Need help with an order, advice, or delivery?\n`+
-        `Call or message our support team: *${phone}*\n\n`+
+      `*Customer Support — Medaf Skin Care*\n\n` +
+        `Need help with an order, advice, or delivery?\n` +
+        `Call or message our support team: *${phone}*\n\n` +
         `We're here to assist you! `,
       {
         parse_mode: 'Markdown',
@@ -222,18 +222,18 @@ export class TelegramUpdate {
     const skinTypeName = customer.skinType?.name ?? 'Not specified';
 
     await ctx.reply(
-      `Your Profile\n\n`+
-        `Name: ${customer.fullName}\n`+
-        `Phone: ${customer.phone}\n`+
-        `Skin type: ${skinTypeName}\n`+
-        `Address: ${customer.address}\n\n`+
+      `Your Profile\n\n` +
+        `Name: ${customer.fullName}\n` +
+        `Phone: ${customer.phone}\n` +
+        `Skin type: ${skinTypeName}\n` +
+        `Address: ${customer.address}\n\n` +
         `To edit, choose a field:`,
       {
         reply_markup: {
           keyboard: [
-            [{ text: 'Edit Name'}, { text: 'Edit Phone'}],
-            [{ text: 'Edit Skin Type'}, { text: 'Edit Address'}],
-            [{ text: 'Cancel'}],
+            [{ text: 'Edit Name' }, { text: 'Edit Phone' }],
+            [{ text: 'Edit Skin Type' }, { text: 'Edit Address' }],
+            [{ text: 'Cancel' }],
           ],
           resize_keyboard: true,
           one_time_keyboard: true,
@@ -298,7 +298,7 @@ export class TelegramUpdate {
 
       if (filteredProducts.length === 0) {
         await ctx.reply(
-          `Unfortunately, we don't have any products specifically for ${userSkinType} skin type in our catalog yet.\n\n`+
+          `Unfortunately, we don't have any products specifically for ${userSkinType} skin type in our catalog yet.\n\n` +
             `Please check back later, or contact our support team for personalized recommendations!`,
           { reply_markup: this.userKeyboard(ctx.from?.id) },
         );
@@ -313,8 +313,8 @@ export class TelegramUpdate {
           .map((p) => `• ${p.name}`)
           .join('\n');
         await ctx.reply(
-          `We have products for ${userSkinType || 'your'} skin type, but they are currently out of stock:\n\n`+
-            `${productNames}\n\n`+
+          `We have products for ${userSkinType || 'your'} skin type, but they are currently out of stock:\n\n` +
+            `${productNames}\n\n` +
             `Please check back soon or contact us to pre-order!`,
           { reply_markup: this.userKeyboard(ctx.from?.id) },
         );
@@ -379,7 +379,7 @@ export class TelegramUpdate {
           inline_keyboard: [
             [
               {
-                text: product.stock > 0 ? 'Order Now': 'Notify Me',
+                text: product.stock > 0 ? 'Order Now' : 'Notify Me',
                 callback_data: `order_${product.id}`,
               },
             ],
@@ -430,14 +430,38 @@ export class TelegramUpdate {
 
     if (imageUrl) {
       try {
-        const res = await fetch(imageUrl, {
-          headers: { 'User-Agent': 'MedafSkinCareBot/1.0'},
-          signal: AbortSignal.timeout(20_000),
-        });
-        if (!res.ok) {
-          throw new Error(`Image fetch HTTP ${res.status}`);
+        let buffer: Buffer | null = null;
+
+        // Try reading directly from local storage if stored locally
+        if (imageUrl.includes('/uploads/')) {
+          const rel = imageUrl
+            .substring(imageUrl.indexOf('/uploads/'))
+            .replace(/^\/+/, '');
+          const localPath = path.join(process.cwd(), rel);
+          if (fs.existsSync(localPath)) {
+            buffer = await fs.promises.readFile(localPath);
+          }
+        } else if (imageUrl.includes('/products/')) {
+          const rel = imageUrl
+            .substring(imageUrl.indexOf('/products/'))
+            .replace(/^\/+/, '');
+          const localPath = path.join(process.cwd(), 'uploads', rel);
+          if (fs.existsSync(localPath)) {
+            buffer = await fs.promises.readFile(localPath);
+          }
         }
-        const buffer = Buffer.from(await res.arrayBuffer());
+
+        if (!buffer) {
+          const res = await fetch(imageUrl, {
+            headers: { 'User-Agent': 'MedafSkinCareBot/1.0' },
+            signal: AbortSignal.timeout(20_000),
+          });
+          if (!res.ok) {
+            throw new Error(`Image fetch HTTP ${res.status}`);
+          }
+          buffer = Buffer.from(await res.arrayBuffer());
+        }
+
         if (buffer.length === 0) {
           throw new Error('Empty image buffer');
         }
@@ -485,7 +509,7 @@ export class TelegramUpdate {
       inline_keyboard: [
         [
           {
-            text: product.stock > 0 ? 'Order Now': 'Notify Me',
+            text: product.stock > 0 ? 'Order Now' : 'Notify Me',
             callback_data: `order_${product.id}`,
           },
         ],
@@ -502,10 +526,9 @@ export class TelegramUpdate {
   private async showProductsMenu(ctx: Context, header?: string) {
     // When Mini App URL is configured, Products is a web_app button on the main
     // keyboard — this fallback is only for chats without SHOP_WEBAPP_URL.
-    await ctx.reply(
-      header ?? `Products\n\nChoose how you'd like to browse:`,
-      { reply_markup: PRODUCTS_KEYBOARD },
-    );
+    await ctx.reply(header ?? `Products\n\nChoose how you'd like to browse:`, {
+      reply_markup: PRODUCTS_KEYBOARD,
+    });
   }
 
   /** Bot-native order kickoff (inline Order buttons / catalog). WebApp orders do not use this. */
@@ -557,8 +580,8 @@ export class TelegramUpdate {
     });
 
     const qtyButtons = [
-      [{ text: '1'}, { text: '2'}, { text: '3'}, { text: '4'}],
-      [{ text: 'Cancel order'}],
+      [{ text: '1' }, { text: '2' }, { text: '3' }, { text: '4' }],
+      [{ text: 'Cancel order' }],
     ];
 
     const unit = effectiveUnitPrice(
@@ -573,10 +596,10 @@ export class TelegramUpdate {
         : `Unit price: ${unit.toFixed(2)} ETB\n`;
 
     await ctx.reply(
-      `Ordering: ${product.name}\n`+
+      `Ordering: ${product.name}\n` +
         priceLine +
-        `In stock: ${product.stock}\n\n`+
-        `How many would you like?\n`+
+        `In stock: ${product.stock}\n\n` +
+        `How many would you like?\n` +
         `Tap 1–4, or type a number if you need more.`,
       {
         reply_markup: {
@@ -596,11 +619,11 @@ export class TelegramUpdate {
           ? `${Number(product.price).toFixed(2)} ETB`
           : 'Price not set';
       const stockNote =
-        product.stock > 0 ? `In stock (${product.stock})`: 'Out of stock';
+        product.stock > 0 ? `In stock (${product.stock})` : 'Out of stock';
       const caption =
-        `${product.name}\n`+
-        (product.brand?.trim() ? `${product.brand.trim()}\n`: '') +
-        `${price}\n`+
+        `${product.name}\n` +
+        (product.brand?.trim() ? `${product.brand.trim()}\n` : '') +
+        `${price}\n` +
         `${stockNote}`;
 
       await this.sendProductPhotoCard(
@@ -708,14 +731,14 @@ export class TelegramUpdate {
       inline_keyboard: [
         ...productRows,
         nav,
-        [{ text: 'All categories', callback_data: 'pcats'}],
+        [{ text: 'All categories', callback_data: 'pcats' }],
       ],
     };
 
     const text =
-      `${categoryName}\n`+ `Tap a product name (${result.total} total):`;
+      `${categoryName}\n` + `Tap a product name (${result.total} total):`;
 
-    if (editMessage && 'editMessageText'in ctx) {
+    if (editMessage && 'editMessageText' in ctx) {
       try {
         await ctx.editMessageText(text, { reply_markup: markup });
         return;
@@ -788,14 +811,14 @@ export class TelegramUpdate {
       inline_keyboard: [
         ...productRows,
         nav,
-        [{ text: 'New search', callback_data: 'psearch_new'}],
+        [{ text: 'New search', callback_data: 'psearch_new' }],
       ],
     };
 
     const text =
-      `Results for "${search}"\n`+ `Tap a product (${result.total} found):`;
+      `Results for "${search}"\n` + `Tap a product (${result.total} found):`;
 
-    if (editMessage && 'editMessageText'in ctx) {
+    if (editMessage && 'editMessageText' in ctx) {
       try {
         await ctx.editMessageText(text, { reply_markup: markup });
         return;
@@ -808,17 +831,14 @@ export class TelegramUpdate {
   }
 
   private async startProductSearch(ctx: Context, chatId: string) {
-    this.catalogSessions.set(chatId, { step: 'awaiting_search'});
-    await ctx.reply(
-      `Search products\n\nType a product name (or part of it):`,
-      {
-        reply_markup: {
-          keyboard: [[{ text: 'Back'}]],
-          resize_keyboard: true,
-          one_time_keyboard: true,
-        },
+    this.catalogSessions.set(chatId, { step: 'awaiting_search' });
+    await ctx.reply(`Search products\n\nType a product name (or part of it):`, {
+      reply_markup: {
+        keyboard: [[{ text: 'Back' }]],
+        resize_keyboard: true,
+        one_time_keyboard: true,
       },
-    );
+    });
   }
 
   // ─────────────────────────────────────────────
@@ -835,7 +855,7 @@ export class TelegramUpdate {
   async onCatalogCategoryPage(@Ctx() ctx: Context) {
     const chatId = String(ctx.chat!.id);
     const data =
-      ctx.callbackQuery && 'data'in ctx.callbackQuery
+      ctx.callbackQuery && 'data' in ctx.callbackQuery
         ? ctx.callbackQuery.data
         : '';
     const match = /^pcat_(.+)_(\d+)$/.exec(data);
@@ -857,7 +877,7 @@ export class TelegramUpdate {
   async onCatalogSearchPage(@Ctx() ctx: Context) {
     const chatId = String(ctx.chat!.id);
     const data =
-      ctx.callbackQuery && 'data'in ctx.callbackQuery
+      ctx.callbackQuery && 'data' in ctx.callbackQuery
         ? ctx.callbackQuery.data
         : '';
     const match = /^psrch_(\d+)$/.exec(data);
@@ -886,7 +906,7 @@ export class TelegramUpdate {
   @Action(/^pview_(.+)$/)
   async onCatalogProductView(@Ctx() ctx: Context) {
     const data =
-      ctx.callbackQuery && 'data'in ctx.callbackQuery
+      ctx.callbackQuery && 'data' in ctx.callbackQuery
         ? ctx.callbackQuery.data
         : '';
     const match = /^pview_(.+)$/.exec(data);
@@ -913,7 +933,7 @@ export class TelegramUpdate {
     this.sessions.delete(chatId);
     this.profileEditSessions.delete(chatId);
 
-    this.adminSessions.set(chatId, { step: 'awaiting_password'});
+    this.adminSessions.set(chatId, { step: 'awaiting_password' });
 
     await ctx.reply(
       `Admin access requested.\n\nPlease enter the admin password:`,
@@ -928,7 +948,7 @@ export class TelegramUpdate {
   async onOrderCallback(@Ctx() ctx: Context) {
     const chatId = String(ctx.chat!.id);
     const data =
-      ctx.callbackQuery && 'data'in ctx.callbackQuery
+      ctx.callbackQuery && 'data' in ctx.callbackQuery
         ? ctx.callbackQuery.data
         : '';
     const productId = data.replace(/^order_/, '');
@@ -943,7 +963,7 @@ export class TelegramUpdate {
   @Action(/^cancel_order_(.+)$/)
   async onCancelOrderCallback(@Ctx() ctx: Context) {
     const data =
-      ctx.callbackQuery && 'data'in ctx.callbackQuery
+      ctx.callbackQuery && 'data' in ctx.callbackQuery
         ? ctx.callbackQuery.data
         : '';
     const orderId = data.replace(/^cancel_order_/, '');
@@ -969,7 +989,7 @@ export class TelegramUpdate {
       await this.orderService.updateStatus(orderId, 'cancelled');
       await ctx.answerCbQuery('Order cancelled');
       await ctx.reply(
-        `Order cancelled.\n\n ${order.product?.name ?? 'Product'}\n`+
+        `Order cancelled.\n\n ${order.product?.name ?? 'Product'}\n` +
           `Qty: ${order.quantity}\nNo stock was changed.`,
         { reply_markup: this.userKeyboard(ctx.from?.id) },
       );
@@ -1146,9 +1166,7 @@ export class TelegramUpdate {
 
       await ctx.reply(text, {
         parse_mode: 'Markdown',
-        reply_markup: buttons.length
-          ? { inline_keyboard: buttons }
-          : undefined,
+        reply_markup: buttons.length ? { inline_keyboard: buttons } : undefined,
       });
     }
   }
@@ -1159,7 +1177,7 @@ export class TelegramUpdate {
   @Action(/^clear_cart_(.+)$/)
   async onClearCartCallback(@Ctx() ctx: Context) {
     const data =
-      ctx.callbackQuery && 'data'in ctx.callbackQuery
+      ctx.callbackQuery && 'data' in ctx.callbackQuery
         ? ctx.callbackQuery.data
         : '';
     const customerId = data.replace(/^clear_cart_/, '');
@@ -1179,7 +1197,7 @@ export class TelegramUpdate {
     const message = ctx.message as Message.TextMessage &
       Message.ContactMessage &
       Message.LocationMessage;
-    const text = ('text'in message && message.text ? message.text : '').trim();
+    const text = ('text' in message && message.text ? message.text : '').trim();
 
     // WebApp orders are created via the shop API (not sendData / web_app_data).
     // Bot-native orders continue below through the Order buttons + chat flow.
@@ -1269,7 +1287,7 @@ export class TelegramUpdate {
     // ── Product search query ─────────────────────────────────────
     const catalogSession = this.catalogSessions.get(chatId);
     if (catalogSession?.step === 'awaiting_search') {
-      if (this.menuEq(text, 'Back')|| this.menuEq(text, 'Products')) {
+      if (this.menuEq(text, 'Back') || this.menuEq(text, 'Products')) {
         this.catalogSessions.delete(chatId);
         await this.showProductsMenu(ctx);
         return;
@@ -1406,7 +1424,7 @@ export class TelegramUpdate {
 
   private isPhotoMessage(ctx: Context): boolean {
     const msg = ctx.message as Message.PhotoMessage | undefined;
-    return Boolean(msg && 'photo'in msg && msg.photo?.length);
+    return Boolean(msg && 'photo' in msg && msg.photo?.length);
   }
 
   private isKnownKeyboardLabel(text: string): boolean {
@@ -1447,13 +1465,13 @@ export class TelegramUpdate {
     });
 
     await ctx.reply(
-      `Scan Face\n\n`+
-        `Send a clear, front-facing photo of your face in good light.\n`+
-        `One face only — no heavy filters.\n\n`+
+      `Scan Face\n\n` +
+        `Send a clear, front-facing photo of your face in good light.\n` +
+        `One face only — no heavy filters.\n\n` +
         `This is not a medical diagnosis.`,
       {
         reply_markup: {
-          keyboard: [[{ text: 'Back'}]],
+          keyboard: [[{ text: 'Back' }]],
           resize_keyboard: true,
         },
       },
@@ -1565,8 +1583,7 @@ export class TelegramUpdate {
             ? 'image/webp'
             : 'image/jpeg';
       } catch (dlErr) {
-        const dlMsg =
-          dlErr instanceof Error ? dlErr.message : String(dlErr);
+        const dlMsg = dlErr instanceof Error ? dlErr.message : String(dlErr);
         throw new Error(`Telegram file download failed: ${dlMsg}`);
       }
 
@@ -1784,15 +1801,15 @@ export class TelegramUpdate {
 
       const subtotal = session.cost * qty;
       await ctx.reply(
-        `*Order Summary:*\n`+
-          `${session.productName} × ${qty} = ${subtotal.toFixed(2)} ETB\n\n`+
+        `*Order Summary:*\n` +
+          `${session.productName} × ${qty} = ${subtotal.toFixed(2)} ETB\n\n` +
           `How would you like to receive your order?`,
         {
           parse_mode: 'Markdown',
           reply_markup: {
             keyboard: [
-              [{ text: 'Delivery'}, { text: 'Store Pickup'}],
-              [{ text: 'Cancel order'}],
+              [{ text: 'Delivery' }, { text: 'Store Pickup' }],
+              [{ text: 'Cancel order' }],
             ],
             resize_keyboard: true,
             one_time_keyboard: true,
@@ -1809,15 +1826,15 @@ export class TelegramUpdate {
         session.step = 'awaiting_delivery_address';
         this.orderSessions.set(chatId, session);
         await ctx.reply(
-          `*Share your delivery location*\n\n`+
-            `Tap *Share location*, then *move the pin* on the map to your exact spot (or use your current GPS).\n\n`+
+          `*Share your delivery location*\n\n` +
+            `Tap *Share location*, then *move the pin* on the map to your exact spot (or use your current GPS).\n\n` +
             `You can also type an address and we'll place it on the map.`,
           {
             parse_mode: 'Markdown',
             reply_markup: {
               keyboard: [
                 [{ text: 'Share location', request_location: true }],
-                [{ text: 'Cancel order'}],
+                [{ text: 'Cancel order' }],
               ],
               resize_keyboard: true,
               one_time_keyboard: true,
@@ -1827,7 +1844,10 @@ export class TelegramUpdate {
         return;
       }
 
-      if (this.menuIncludes(text, 'Pickup', 'Store Pickup') || this.menuEq(text, 'Store Pickup')) {
+      if (
+        this.menuIncludes(text, 'Pickup', 'Store Pickup') ||
+        this.menuEq(text, 'Store Pickup')
+      ) {
         session.fulfilmentType = 'pickup';
         session.deliveryFee = 0;
         const locations = await this.pickupLocationService.findEnabled();
@@ -1841,8 +1861,8 @@ export class TelegramUpdate {
         session.step = 'awaiting_pickup_selection';
         this.orderSessions.set(chatId, session);
 
-        const locButtons = locations.map((loc) => [{ text: `${loc.name}`}]);
-        locButtons.push([{ text: 'Cancel order'}]);
+        const locButtons = locations.map((loc) => [{ text: `${loc.name}` }]);
+        locButtons.push([{ text: 'Cancel order' }]);
 
         let locText = `*Select a pickup location:*\n\n`;
         locations.forEach((l, idx) => {
@@ -1864,8 +1884,8 @@ export class TelegramUpdate {
       await ctx.reply('Please choose Delivery or Store Pickup:', {
         reply_markup: {
           keyboard: [
-            [{ text: 'Delivery'}, { text: 'Store Pickup'}],
-            [{ text: 'Cancel order'}],
+            [{ text: 'Delivery' }, { text: 'Store Pickup' }],
+            [{ text: 'Cancel order' }],
           ],
           resize_keyboard: true,
           one_time_keyboard: true,
@@ -1876,8 +1896,8 @@ export class TelegramUpdate {
 
     // ── Delivery: GPS location (map picker) ──
     if (
-      session.step === 'awaiting_delivery_address'&&
-      'location'in message &&
+      session.step === 'awaiting_delivery_address' &&
+      'location' in message &&
       message.location
     ) {
       await this.applyBotDeliveryLocation(
@@ -1891,17 +1911,20 @@ export class TelegramUpdate {
     }
 
     // Legacy "use saved" / change — redirect to map share
-    if (this.menuEq(text, 'Use Saved Address')|| this.menuEq(text, 'Change Address')) {
+    if (
+      this.menuEq(text, 'Use Saved Address') ||
+      this.menuEq(text, 'Change Address')
+    ) {
       session.step = 'awaiting_delivery_address';
       this.orderSessions.set(chatId, session);
       await ctx.reply(
-        `Please share your delivery location from the map.\n\n`+
+        `Please share your delivery location from the map.\n\n` +
           `Move the pin to the exact spot, or type an address.`,
         {
           reply_markup: {
             keyboard: [
               [{ text: 'Share location', request_location: true }],
-              [{ text: 'Cancel order'}],
+              [{ text: 'Cancel order' }],
             ],
             resize_keyboard: true,
             one_time_keyboard: true,
@@ -1927,14 +1950,14 @@ export class TelegramUpdate {
       }
 
       await ctx.reply(
-        `Couldn't place that address on the map.\n\n`+
+        `Couldn't place that address on the map.\n\n` +
           `Tap *Share location* and move the pin, or try a clearer address.`,
         {
           parse_mode: 'Markdown',
           reply_markup: {
             keyboard: [
               [{ text: 'Share location', request_location: true }],
-              [{ text: 'Cancel order'}],
+              [{ text: 'Cancel order' }],
             ],
             resize_keyboard: true,
             one_time_keyboard: true,
@@ -1947,10 +1970,7 @@ export class TelegramUpdate {
     // ── Pickup location selection ──
     if (session.step === 'awaiting_pickup_selection') {
       const locations = await this.pickupLocationService.findEnabled();
-      const cleanText = text
-        .replace(/^\s*/, '')
-        .trim()
-        .toLowerCase();
+      const cleanText = text.replace(/^\s*/, '').trim().toLowerCase();
       const found = locations.find(
         (l) =>
           l.name.toLowerCase().includes(cleanText) ||
@@ -1962,10 +1982,9 @@ export class TelegramUpdate {
         this.orderSessions.set(chatId, session);
 
         const desc = found.description?.trim();
-        await ctx.reply(
-          `*${found.name}*` + (desc ? `\n\n${desc}` : ''),
-          { parse_mode: 'Markdown' },
-        );
+        await ctx.reply(`*${found.name}*` + (desc ? `\n\n${desc}` : ''), {
+          parse_mode: 'Markdown',
+        });
 
         await this.sendPaymentPrompt(ctx, chatId, session);
         return;
@@ -2042,7 +2061,10 @@ export class TelegramUpdate {
         return;
       }
 
-      if (this.menuEq(text, 'Confirm payment') && session.pendingPaymentPhotoUrl) {
+      if (
+        this.menuEq(text, 'Confirm payment') &&
+        session.pendingPaymentPhotoUrl
+      ) {
         const method = session.paymentMethod ?? 'telebirr';
         const evidence = session.pendingPaymentPhotoUrl;
         session.pendingPaymentPhotoUrl = undefined;
@@ -2125,11 +2147,20 @@ export class TelegramUpdate {
         return;
       }
 
-      if (this.menuEq(text, 'Confirm payment') && session.pendingPaymentPhotoUrl) {
+      if (
+        this.menuEq(text, 'Confirm payment') &&
+        session.pendingPaymentPhotoUrl
+      ) {
         const method = session.paymentMethod ?? 'telebirr';
         const evidence = session.pendingPaymentPhotoUrl;
         session.pendingPaymentPhotoUrl = undefined;
-        await this.completeBalancePayment(ctx, chatId, session, evidence, method);
+        await this.completeBalancePayment(
+          ctx,
+          chatId,
+          session,
+          evidence,
+          method,
+        );
         return;
       }
 
@@ -2171,10 +2202,13 @@ export class TelegramUpdate {
       );
       const stage = this.orderService.effectivePaymentStage(updated);
       if (stage === 'full') {
-        await ctx.reply(this.orderService.formatBalanceVerifiedMessage(updated), {
-          parse_mode: 'Markdown',
-          reply_markup: this.userKeyboard(ctx.from?.id),
-        });
+        await ctx.reply(
+          this.orderService.formatBalanceVerifiedMessage(updated),
+          {
+            parse_mode: 'Markdown',
+            reply_markup: this.userKeyboard(ctx.from?.id),
+          },
+        );
       } else {
         await ctx.reply(
           `⏳ *Payment submitted*\n\nVerifying with the bank… We'll confirm shortly.`,
@@ -2191,7 +2225,8 @@ export class TelegramUpdate {
         err &&
         typeof err === 'object' &&
         'getResponse' in err &&
-        typeof (err as { getResponse: () => unknown }).getResponse === 'function'
+        typeof (err as { getResponse: () => unknown }).getResponse ===
+          'function'
       ) {
         const body = (err as { getResponse: () => unknown }).getResponse();
         if (typeof body === 'string') msg = body;
@@ -2227,7 +2262,7 @@ export class TelegramUpdate {
     ]);
     if (!feeRes.withinRadius) {
       await ctx.reply(
-        `That location is outside our delivery area`+
+        `That location is outside our delivery area` +
           (feeRes.distanceKm
             ? `(${feeRes.distanceKm.toFixed(1)} km away)`
             : '') +
@@ -2237,8 +2272,8 @@ export class TelegramUpdate {
           reply_markup: {
             keyboard: [
               [{ text: 'Share location', request_location: true }],
-              [{ text: 'Delivery'}, { text: 'Store Pickup'}],
-              [{ text: 'Cancel order'}],
+              [{ text: 'Delivery' }, { text: 'Store Pickup' }],
+              [{ text: 'Cancel order' }],
             ],
             resize_keyboard: true,
             one_time_keyboard: true,
@@ -2297,7 +2332,6 @@ export class TelegramUpdate {
     const deliveryFee = session.deliveryFee ?? 0;
     const grandTotal = subtotal + deliveryFee;
     const advance = Math.round(grandTotal * 0.5 * 100) / 100;
-    const remaining = grandTotal - advance;
 
     session.totalCost = grandTotal;
     session.advancePaymentAmount = advance;
@@ -2325,10 +2359,10 @@ export class TelegramUpdate {
       : `${session.deliveryAddress || 'Your location'}`;
 
     const message =
-      `*Order summary*\n\n`+
-      `${session.productName} × ${qty}\n`+
-      `${locationLine}\n`+
-      `Expected: ${expectedDate}\n`+
+      `*Order summary*\n\n` +
+      `${session.productName} × ${qty}\n` +
+      `${locationLine}\n` +
+      `Expected: ${expectedDate}\n` +
       `Pay now (50%): *${advance.toFixed(2)} ETB*\n` +
       `_Pay within 48 hours — older receipts are rejected._\n\n` +
       `CBE: \`${bank.accountNumber}\`(${bank.accountName})\n` +
@@ -2339,8 +2373,8 @@ export class TelegramUpdate {
       parse_mode: 'Markdown',
       reply_markup: {
         keyboard: [
-          [{ text: 'Paid via CBE'}, { text: 'Paid via Telebirr'}],
-          [{ text: 'Cancel order'}],
+          [{ text: 'Paid via CBE' }, { text: 'Paid via Telebirr' }],
+          [{ text: 'Cancel order' }],
         ],
         resize_keyboard: true,
         one_time_keyboard: true,
@@ -2364,7 +2398,7 @@ export class TelegramUpdate {
 
       try {
         const res = await fetch(fileLink.href, {
-          headers: { 'User-Agent': 'MedafSkinCareBot/1.0'},
+          headers: { 'User-Agent': 'MedafSkinCareBot/1.0' },
           signal: AbortSignal.timeout(20_000),
         });
         if (res.ok) {
@@ -2427,8 +2461,7 @@ export class TelegramUpdate {
       const total =
         session.totalCost ?? Math.round((subtotal + deliveryFee) * 100) / 100;
       const advance =
-        session.advancePaymentAmount ??
-        Math.round(total * 0.5 * 100) / 100;
+        session.advancePaymentAmount ?? Math.round(total * 0.5 * 100) / 100;
 
       let v: Awaited<ReturnType<OrderService['verifyEvidence']>>;
       try {
@@ -2516,12 +2549,10 @@ export class TelegramUpdate {
         paymentEvidence: v.extractedTxId,
         paymentSubmittedAt: new Date(),
         paymentVerifiedAt: new Date(),
-        balanceVerifiedAt:
-          paid.paymentStage === 'full' ? new Date() : null,
+        balanceVerifiedAt: paid.paymentStage === 'full' ? new Date() : null,
         verifyEtRequestId: verifyResult.requestId ?? null,
         verifyEtStatus: verifyResult.outcome,
-        verifyEtRawResponse:
-          (verifyResult.rawResponse as Record<string, unknown>) ?? null,
+        verifyEtRawResponse: verifyResult.rawResponse ?? null,
       });
 
       const supportPhone = await this.settingsService.getSupportPhone();
@@ -2594,7 +2625,7 @@ export class TelegramUpdate {
       Message.ContactMessage &
       Message.LocationMessage,
   ) {
-    const text = ('text'in message ? message.text : '').trim();
+    const text = ('text' in message ? message.text : '').trim();
 
     // ── Step 1: User chooses which field to edit ──
     if (session.step === 'choosing_field') {
@@ -2674,9 +2705,7 @@ export class TelegramUpdate {
           `What is your new delivery location? Send us your GPS location or type your address.`,
           {
             reply_markup: {
-              keyboard: [
-                [{ text: 'Share Location', request_location: true }],
-              ],
+              keyboard: [[{ text: 'Share Location', request_location: true }]],
               resize_keyboard: true,
               one_time_keyboard: true,
             },
@@ -2746,9 +2775,9 @@ export class TelegramUpdate {
   ) {
     let phone: string | undefined;
 
-    if ('contact'in message && message.contact?.phone_number) {
+    if ('contact' in message && message.contact?.phone_number) {
       phone = message.contact.phone_number;
-    } else if ('text'in message && message.text) {
+    } else if ('text' in message && message.text) {
       phone = message.text.trim();
     }
 
@@ -2819,11 +2848,11 @@ export class TelegramUpdate {
     let lat: number | undefined;
     let lon: number | undefined;
 
-    if ('location'in message && message.location) {
+    if ('location' in message && message.location) {
       lat = message.location.latitude;
       lon = message.location.longitude;
       address = `GPS Location: ${lat}, ${lon}`;
-    } else if ('text'in message && message.text) {
+    } else if ('text' in message && message.text) {
       address = message.text.trim();
     }
 
@@ -2872,7 +2901,7 @@ export class TelegramUpdate {
       return;
     }
 
-    this.adminSessions.set(chatId, { step: 'authenticated'});
+    this.adminSessions.set(chatId, { step: 'authenticated' });
     this.logger.log(`Admin authenticated for chatId=${chatId}`);
     await this.sendAdminMenu(ctx, `Access granted. Welcome, Admin!`);
   }
@@ -2894,7 +2923,7 @@ export class TelegramUpdate {
     switch (text) {
       case 'Web Catalog':
         await ctx.reply(
-          `Web Catalog\n\nManage your product catalogue via the web admin panel:\n`+
+          `Web Catalog\n\nManage your product catalogue via the web admin panel:\n` +
             `https://skin-care-frontend-ecru.vercel.app/admin/products`,
           { reply_markup: this.adminKeyboard(ctx.from?.id) },
         );
@@ -2906,7 +2935,7 @@ export class TelegramUpdate {
 
       case 'Orders':
         await ctx.reply(
-          `Orders\n\nView and manage orders in the web admin panel:\n`+
+          `Orders\n\nView and manage orders in the web admin panel:\n` +
             `https://skin-care-frontend-ecru.vercel.app/admin/orders`,
           { reply_markup: this.adminKeyboard(ctx.from?.id) },
         );
@@ -2914,7 +2943,7 @@ export class TelegramUpdate {
 
       case 'Settings':
         await ctx.reply(
-          `Settings\n\nManage your store settings via the web admin panel:\n`+
+          `Settings\n\nManage your store settings via the web admin panel:\n` +
             `https://skin-care-frontend-ecru.vercel.app/admin/settings`,
           { reply_markup: this.adminKeyboard(ctx.from?.id) },
         );
@@ -2953,7 +2982,7 @@ export class TelegramUpdate {
       .join('\n');
 
     const note =
-      total > items.length ? `\n\n...and ${total - items.length} more.`: '';
+      total > items.length ? `\n\n...and ${total - items.length} more.` : '';
 
     await ctx.reply(
       `Registered Customers (${total} total)\n\n${summary}${note}`,
@@ -2986,11 +3015,11 @@ export class TelegramUpdate {
     const knownUsername = ctx.from?.username?.trim();
     if (knownUsername) {
       await ctx.reply(
-        `Great, ${name}! \n\nPlease share your Telegram username.\n`+
+        `Great, ${name}! \n\nPlease share your Telegram username.\n` +
           `We detected @${knownUsername} — tap the button below to use it, or type a different one.`,
         {
           reply_markup: {
-            keyboard: [[{ text: `@${knownUsername}`}], [{ text: 'Skip'}]],
+            keyboard: [[{ text: `@${knownUsername}` }], [{ text: 'Skip' }]],
             resize_keyboard: true,
             one_time_keyboard: true,
           },
@@ -3000,11 +3029,11 @@ export class TelegramUpdate {
     }
 
     await ctx.reply(
-      `Great, ${name}! \n\nPlease share your Telegram username (e.g. @yourname).\n`+
+      `Great, ${name}! \n\nPlease share your Telegram username (e.g. @yourname).\n` +
         `Type it below, or tap Skip if you don't have one.`,
       {
         reply_markup: {
-          keyboard: [[{ text: 'Skip'}]],
+          keyboard: [[{ text: 'Skip' }]],
           resize_keyboard: true,
           one_time_keyboard: true,
         },
@@ -3021,7 +3050,7 @@ export class TelegramUpdate {
     const raw = message.text?.trim() ?? '';
     const lower = raw.toLowerCase();
 
-    if (lower === 'skip'|| lower === 'skip for now') {
+    if (lower === 'skip' || lower === 'skip for now') {
       session.telegramUsername = null;
     } else {
       const cleaned = raw.replace(/^@/, '').trim();
@@ -3038,7 +3067,7 @@ export class TelegramUpdate {
     this.sessions.set(chatId, session);
 
     await ctx.reply(
-      `Thanks! \n\nNow please share your phone number | ስልኮን ያጋሩን.\n`+
+      `Thanks! \n\nNow please share your phone number | ስልኮን ያጋሩን.\n` +
         `You can tap the button below or type it manually.`,
       {
         reply_markup: {
@@ -3060,9 +3089,9 @@ export class TelegramUpdate {
   ) {
     let phone: string | undefined;
 
-    if ('contact'in message && message.contact?.phone_number) {
+    if ('contact' in message && message.contact?.phone_number) {
       phone = message.contact.phone_number;
-    } else if ('text'in message && message.text) {
+    } else if ('text' in message && message.text) {
       phone = message.text.trim();
     }
 
@@ -3113,7 +3142,7 @@ export class TelegramUpdate {
     this.sessions.set(chatId, session);
 
     await ctx.reply(
-      `Got it — ${match ? match.name : input} skin! \n\n`+
+      `Got it — ${match ? match.name : input} skin! \n\n` +
         `Almost done! What is your delivery location? Send us your GPS location or type your address.`,
       {
         reply_markup: {
@@ -3135,11 +3164,11 @@ export class TelegramUpdate {
     let lat: number | undefined;
     let lon: number | undefined;
 
-    if ('location'in message && message.location) {
+    if ('location' in message && message.location) {
       lat = message.location.latitude;
       lon = message.location.longitude;
       address = `GPS Location: ${lat}, ${lon}`; // Or reverse geocode if desired
-    } else if ('text'in message && message.text) {
+    } else if ('text' in message && message.text) {
       address = message.text.trim();
     }
 
@@ -3176,14 +3205,14 @@ export class TelegramUpdate {
         : '';
 
       await ctx.reply(
-        `You are all set, ${session.fullName}! \n\n`+
-          `Here is a summary of your registration:\n\n`+
-          `Name: ${session.fullName}\n`+
+        `You are all set, ${session.fullName}! \n\n` +
+          `Here is a summary of your registration:\n\n` +
+          `Name: ${session.fullName}\n` +
           usernameLine +
-          `Phone: ${session.phone}\n`+
-          `Skin type: ${session.skinTypeId ? 'Saved': 'Not specified'}\n`+
-          `Address: ${address}\n\n`+
-          `Welcome to the Medaf Skin Care family! We will keep you updated on `+
+          `Phone: ${session.phone}\n` +
+          `Skin type: ${session.skinTypeId ? 'Saved' : 'Not specified'}\n` +
+          `Address: ${address}\n\n` +
+          `Welcome to the Medaf Skin Care family! We will keep you updated on ` +
           `new arrivals, offers, and skincare tips. `,
         { reply_markup: this.userKeyboard(ctx.from?.id) },
       );
@@ -3192,7 +3221,7 @@ export class TelegramUpdate {
       this.logger.error(`Failed to save customer chatId=${chatId}: ${msg}`);
 
       await ctx.reply(
-        `Sorry, something went wrong while saving your details. `+
+        `Sorry, something went wrong while saving your details. ` +
           `Please try again by sending /start.`,
         { reply_markup: { remove_keyboard: true } },
       );

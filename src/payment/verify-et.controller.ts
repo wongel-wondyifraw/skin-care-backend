@@ -22,9 +22,13 @@ export class VerifyEtController {
     const historyItems = Array.isArray(data.history?.data)
       ? (data.history.data as Record<string, unknown>[])
       : [];
-    const requestIds = historyItems
-      .map((item) => String(item.requestId || item.id || ''))
-      .filter(Boolean);
+    const extractRequestId = (item: Record<string, unknown>): string => {
+      const raw = item.requestId ?? item.id;
+      return typeof raw === 'string' || typeof raw === 'number'
+        ? String(raw)
+        : '';
+    };
+    const requestIds = historyItems.map(extractRequestId).filter(Boolean);
 
     const localOrders =
       requestIds.length > 0
@@ -45,7 +49,7 @@ export class VerifyEtController {
     }
 
     const verifications = historyItems.map((item) => {
-      const requestId = String(item.requestId || item.id || '');
+      const requestId = extractRequestId(item);
       const linked = ordersByRequest.get(requestId) ?? [];
       return {
         ...item,

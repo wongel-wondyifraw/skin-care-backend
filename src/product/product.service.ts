@@ -9,6 +9,7 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, ILike, In, Repository } from 'typeorm';
 import { Product } from './product.entity';
+import { ProductVariant, VariantType } from './product-variant.entity';
 import { SkinType } from '../skin-type/skin-type.entity';
 import { clampDiscountPercent } from './product-pricing';
 
@@ -31,6 +32,18 @@ export interface ProductListQuery {
   discounted?: boolean;
 }
 
+export type VariantInput = {
+  id?: string;
+  label: string;
+  variantType?: VariantType;
+  colorHex?: string | null;
+  image?: string | null;
+  assetId?: string | null;
+  priceAdjustment?: number;
+  stock?: number;
+  sortOrder?: number;
+};
+
 export type ProductWriteInput = {
   name?: string;
   brand?: string | null;
@@ -43,6 +56,8 @@ export type ProductWriteInput = {
   stock?: number;
   price?: number;
   discountPercent?: number;
+  hasVariants?: boolean;
+  variants?: VariantInput[];
 };
 
 @Injectable()
@@ -54,6 +69,8 @@ export class ProductService implements OnModuleInit {
     private productRepository: Repository<Product>,
     @InjectRepository(SkinType)
     private skinTypeRepository: Repository<SkinType>,
+    @InjectRepository(ProductVariant)
+    private variantRepository: Repository<ProductVariant>,
     private dataSource: DataSource,
   ) {}
 
@@ -71,6 +88,10 @@ export class ProductService implements OnModuleInit {
       await this.dataSource.query(`
         ALTER TABLE products
         ADD COLUMN IF NOT EXISTS "discountEndsAt" TIMESTAMPTZ NULL
+      `);
+      await this.dataSource.query(`
+        ALTER TABLE products
+        ADD COLUMN IF NOT EXISTS "hasVariants" boolean DEFAULT false NOT NULL
       `);
       await this.clearExpiredDiscounts();
       // Periodically clear expired timed discounts (best-effort).
@@ -94,6 +115,27 @@ export class ProductService implements OnModuleInit {
         WHERE "skinTypeId" IS NOT NULL
         ON CONFLICT DO NOTHING
       `);
+      await this.dataSource.query(`
+        CREATE TABLE IF NOT EXISTS product_variants (
+          "id" uuid NOT NULL DEFAULT gen_random_uuid(),
+          "productId" uuid NOT NULL,
+          "label" character varying(80) NOT NULL,
+          "variantType" character varying(20) DEFAULT 'custom' NOT NULL,
+          "colorHex" character varying(7),
+          "image" text,
+          "assetId" character varying,
+          "priceAdjustment" numeric(10,2) DEFAULT 0 NOT NULL,
+          "stock" integer DEFAULT 0 NOT NULL,
+          "sortOrder" integer DEFAULT 0 NOT NULL,
+          "createdAt" TIMESTAMP NOT NULL DEFAULT now(),
+          CONSTRAINT "PK_product_variants" PRIMARY KEY ("id"),
+          CONSTRAINT "FK_product_variants_product"
+            FOREIGN KEY ("productId") REFERENCES products(id) ON DELETE CASCADE ON UPDATE CASCADE
+        )
+      `);
+      await this.dataSource.query(`
+        CREATE INDEX IF NOT EXISTS "IDX_product_variants_productId" ON product_variants ("productId")
+      `);
     } catch (err) {
       this.logger.warn(
         `Product schema ensure skipped/failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -107,6 +149,9 @@ export class ProductService implements OnModuleInit {
       product.skinType
     ) {
       product.skinTypes = [product.skinType];
+    }
+    if (product.variants && Array.isArray(product.variants)) {
+      product.variants.sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
     }
     return this.applyLiveDiscount(product);
   }
@@ -141,7 +186,12 @@ export class ProductService implements OnModuleInit {
 
   async findAll(): Promise<Product[]> {
     const products = await this.productRepository.find({
-      relations: { category: true, skinType: true, skinTypes: true },
+      relations: {
+        category: true,
+        skinType: true,
+        skinTypes: true,
+        variants: true,
+      },
       order: { createdAt: 'DESC' },
     });
     return products.map((p) => this.hydrateLegacySkinTypes(p));
@@ -156,6 +206,7 @@ export class ProductService implements OnModuleInit {
       .leftJoinAndSelect('product.category', 'category')
       .leftJoinAndSelect('product.skinType', 'skinType')
       .leftJoinAndSelect('product.skinTypes', 'skinTypes')
+      .leftJoinAndSelect('product.variants', 'variants')
       .skip((page - 1) * pageSize)
       .take(pageSize);
 
@@ -226,7 +277,12 @@ export class ProductService implements OnModuleInit {
 
   async findCatalogForAdvice(limit = 100): Promise<Product[]> {
     const products = await this.productRepository.find({
-      relations: { category: true, skinType: true, skinTypes: true },
+      relations: {
+        category: true,
+        skinType: true,
+        skinTypes: true,
+        variants: true,
+      },
       order: { name: 'ASC' },
       take: Math.min(150, Math.max(1, limit)),
     });
@@ -236,7 +292,12 @@ export class ProductService implements OnModuleInit {
   private async findHydratedById(id: string): Promise<Product> {
     const product = await this.productRepository.findOne({
       where: { id },
-      relations: { category: true, skinType: true, skinTypes: true },
+      relations: {
+        category: true,
+        skinType: true,
+        skinTypes: true,
+        variants: true,
+      },
     });
     if (!product) {
       throw new NotFoundException(`Product with ID ${id} not found`);
@@ -253,7 +314,12 @@ export class ProductService implements OnModuleInit {
     if (!ids.length) return [];
     const products = await this.productRepository.find({
       where: { id: In(ids) },
-      relations: { category: true, skinType: true, skinTypes: true },
+      relations: {
+        category: true,
+        skinType: true,
+        skinTypes: true,
+        variants: true,
+      },
     });
     const byId = new Map(
       products.map((p) => [p.id, this.hydrateLegacySkinTypes(p)]),
@@ -360,6 +426,23 @@ export class ProductService implements OnModuleInit {
     }
 
     const skinTypes = await this.resolveSkinTypes(data);
+    const hasVariants = Boolean(
+      data.hasVariants && data.variants && data.variants.length > 0,
+    );
+
+    let totalStock = data.stock ?? 0;
+    if (hasVariants && data.variants) {
+      if (data.variants.length > 6) {
+        throw new BadRequestException(
+          'A product cannot have more than 6 variants',
+        );
+      }
+      totalStock = data.variants.reduce(
+        (acc, v) => acc + Math.max(0, Math.floor(Number(v.stock) || 0)),
+        0,
+      );
+    }
+
     const product = this.productRepository.create({
       name,
       brand: this.normalizeBrand(data.brand ?? null),
@@ -367,27 +450,84 @@ export class ProductService implements OnModuleInit {
       image: data.image,
       assetId: data.assetId,
       categoryId: data.categoryId || null,
-      stock: data.stock ?? 0,
+      stock: totalStock,
       price: data.price ?? 0,
       discountPercent: clampDiscountPercent(data.discountPercent ?? 0),
       discountEndsAt: null,
       skinTypes,
       skinTypeId: skinTypes[0]?.id ?? null,
+      hasVariants,
     });
 
     const saved = await this.productRepository.save(product);
+
+    if (hasVariants && data.variants && data.variants.length > 0) {
+      const variantEntities = data.variants.map((v, idx) =>
+        this.variantRepository.create({
+          productId: saved.id,
+          label: v.label.trim(),
+          variantType: v.variantType ?? 'custom',
+          colorHex: v.colorHex ? v.colorHex.trim() : null,
+          image: v.image ?? null,
+          assetId: v.assetId ?? null,
+          priceAdjustment: Number(v.priceAdjustment) || 0,
+          stock: Math.max(0, Math.floor(Number(v.stock) || 0)),
+          sortOrder: v.sortOrder ?? idx,
+        }),
+      );
+      await this.variantRepository.save(variantEntities);
+    }
+
     return this.findHydratedById(saved.id);
   }
 
-  async restock(id: string, quantity: number): Promise<Product> {
+  async restock(
+    id: string,
+    quantity: number,
+    variantId?: string,
+  ): Promise<Product> {
     if (!Number.isFinite(quantity) || quantity <= 0) {
       throw new BadRequestException(
         'Restock quantity must be a positive number.',
       );
     }
     const product = await this.findHydratedById(id);
-    product.stock = (product.stock ?? 0) + Math.floor(quantity);
-    await this.productRepository.save(product);
+    const qty = Math.floor(quantity);
+
+    if (product.hasVariants && product.variants?.length) {
+      if (variantId) {
+        const variant = product.variants.find((v) => v.id === variantId);
+        if (!variant) {
+          throw new NotFoundException(
+            `Variant with ID ${variantId} not found on this product`,
+          );
+        }
+        variant.stock = (variant.stock ?? 0) + qty;
+        await this.variantRepository.save(variant);
+      } else {
+        if (product.variants.length === 1) {
+          product.variants[0].stock = (product.variants[0].stock ?? 0) + qty;
+          await this.variantRepository.save(product.variants[0]);
+        } else {
+          throw new BadRequestException(
+            'Please specify which variant to restock.',
+          );
+        }
+      }
+
+      const updatedVariants = await this.variantRepository.findBy({
+        productId: product.id,
+      });
+      product.stock = updatedVariants.reduce(
+        (sum, v) => sum + (v.stock ?? 0),
+        0,
+      );
+      await this.productRepository.save(product);
+    } else {
+      product.stock = (product.stock ?? 0) + qty;
+      await this.productRepository.save(product);
+    }
+
     return this.findHydratedById(id);
   }
 
@@ -408,7 +548,6 @@ export class ProductService implements OnModuleInit {
     if (data.categoryId !== undefined) {
       product.categoryId = data.categoryId || null;
     }
-    if (data.stock !== undefined) product.stock = data.stock;
     if (data.price !== undefined) product.price = data.price;
     if (data.discountPercent !== undefined) {
       product.discountPercent = clampDiscountPercent(data.discountPercent);
@@ -419,6 +558,72 @@ export class ProductService implements OnModuleInit {
       const skinTypes = await this.resolveSkinTypes(data);
       product.skinTypes = skinTypes;
       product.skinTypeId = skinTypes[0]?.id ?? null;
+    }
+
+    if (data.hasVariants !== undefined) {
+      product.hasVariants = Boolean(data.hasVariants);
+    }
+
+    if (data.variants !== undefined) {
+      if (data.variants.length > 6) {
+        throw new BadRequestException(
+          'A product cannot have more than 6 variants',
+        );
+      }
+
+      if (data.hasVariants || data.variants.length > 0) {
+        product.hasVariants = true;
+        const existingVariants = await this.variantRepository.findBy({
+          productId: product.id,
+        });
+        const incomingIds = new Set(
+          data.variants.map((v) => v.id).filter(Boolean),
+        );
+
+        const toDelete = existingVariants.filter((v) => !incomingIds.has(v.id));
+        if (toDelete.length > 0) {
+          await this.variantRepository.remove(toDelete);
+        }
+
+        const toSave = data.variants.map((v, idx) => {
+          const match = v.id
+            ? existingVariants.find((ev) => ev.id === v.id)
+            : null;
+          if (match) {
+            match.label = v.label.trim();
+            match.variantType = v.variantType ?? match.variantType ?? 'custom';
+            match.colorHex = v.colorHex ? v.colorHex.trim() : null;
+            if (v.image !== undefined) match.image = v.image ?? null;
+            if (v.assetId !== undefined) match.assetId = v.assetId ?? null;
+            match.priceAdjustment = Number(v.priceAdjustment) || 0;
+            match.stock = Math.max(0, Math.floor(Number(v.stock) || 0));
+            match.sortOrder = v.sortOrder ?? idx;
+            return match;
+          }
+          return this.variantRepository.create({
+            productId: product.id,
+            label: v.label.trim(),
+            variantType: v.variantType ?? 'custom',
+            colorHex: v.colorHex ? v.colorHex.trim() : null,
+            image: v.image ?? null,
+            assetId: v.assetId ?? null,
+            priceAdjustment: Number(v.priceAdjustment) || 0,
+            stock: Math.max(0, Math.floor(Number(v.stock) || 0)),
+            sortOrder: v.sortOrder ?? idx,
+          });
+        });
+
+        await this.variantRepository.save(toSave);
+        product.stock = toSave.reduce((sum, v) => sum + (v.stock ?? 0), 0);
+      } else {
+        product.hasVariants = false;
+        await this.variantRepository.delete({ productId: product.id });
+        if (data.stock !== undefined) {
+          product.stock = data.stock;
+        }
+      }
+    } else if (!product.hasVariants && data.stock !== undefined) {
+      product.stock = data.stock;
     }
 
     await this.productRepository.save(product);

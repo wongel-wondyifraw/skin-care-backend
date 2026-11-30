@@ -5,12 +5,14 @@ import {
   CreateDateColumn,
   ManyToOne,
   ManyToMany,
+  OneToMany,
   JoinColumn,
   JoinTable,
   Index,
 } from 'typeorm';
 import { Category } from '../category/category.entity';
 import { SkinType } from '../skin-type/skin-type.entity';
+import { ProductVariant } from './product-variant.entity';
 
 @Entity('products')
 export class Product {
@@ -67,6 +69,14 @@ export class Product {
 
   @Column({ type: 'int', default: 0 })
   stock: number;
+
+  @Column({ type: 'boolean', default: false })
+  hasVariants: boolean;
+
+  @OneToMany(() => ProductVariant, (variant) => variant.product, {
+    cascade: true,
+  })
+  variants: ProductVariant[];
 
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 })
   price: number;

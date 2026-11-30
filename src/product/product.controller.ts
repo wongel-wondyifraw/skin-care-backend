@@ -96,9 +96,13 @@ export class ProductController {
   @Patch(':id/restock')
   restock(
     @Param('id', ParseUUIDPipe) id: string,
-    @Body() body: { quantity: number },
+    @Body() body: { quantity: number; variantId?: string },
   ) {
-    return this.productService.restock(id, Number(body.quantity));
+    return this.productService.restock(
+      id,
+      Number(body.quantity),
+      body.variantId,
+    );
   }
 
   @Patch(':id')

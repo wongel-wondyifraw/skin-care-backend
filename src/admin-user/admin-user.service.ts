@@ -59,7 +59,6 @@ export class AdminUserService {
       password: hashed,
     });
     const saved = await this.repo.save(user);
-    // eslint-disable-next-line @typescript-eslint/no-unused-vars
     const { password: _pw, ...rest } = saved;
     return rest;
   }
@@ -93,7 +92,6 @@ export class AdminUserService {
     }
 
     const saved = await this.repo.save(user);
-    // eslint-disable-next-line @typescript-eslint/no-unused-vars
     const { password: _pw, ...rest } = saved;
     return rest;
   }

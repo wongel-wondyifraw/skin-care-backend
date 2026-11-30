@@ -11,7 +11,7 @@ export type FaceScanRejectCode =
 
 export type FaceScanGateJson = {
   usable: boolean;
-  code?: FaceScanRejectCode | string | null;
+  code?: FaceScanRejectCode | (string & {}) | null;
   reason?: string | null;
 };
 
@@ -31,8 +31,4 @@ export type FaceScanResult =
       mentionedProducts: Product[];
     };
 
-export type FaceScanInfraKind =
-  | 'download'
-  | 'gemini'
-  | 'storage'
-  | 'unknown';
+export type FaceScanInfraKind = 'download' | 'gemini' | 'storage' | 'unknown';

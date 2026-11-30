@@ -60,6 +60,10 @@ class ShopOrderItemDto {
   @IsUUID()
   productId: string;
 
+  @IsOptional()
+  @IsUUID()
+  variantId?: string;
+
   @Type(() => Number)
   @IsNumber()
   @Min(6, { message: 'Minimum wholesale quantity is 6 per item' })
@@ -117,6 +121,10 @@ class CreateShopOrdersDto {
 class CartItemDto {
   @IsUUID()
   productId: string;
+
+  @IsOptional()
+  @IsUUID()
+  variantId?: string;
 
   @Type(() => Number)
   @IsNumber()
@@ -325,10 +333,7 @@ export class ShopController {
 
   @UseGuards(CustomerJwtAuthGuard)
   @Get('delivery-fee')
-  async getDeliveryFee(
-    @Query('lat') lat?: string,
-    @Query('lon') lon?: string,
-  ) {
+  async getDeliveryFee(@Query('lat') lat?: string, @Query('lon') lon?: string) {
     const origin = await this.settingsService.getDeliveryOrigin();
     const notes = {
       originDescription: origin.description?.trim() || null,

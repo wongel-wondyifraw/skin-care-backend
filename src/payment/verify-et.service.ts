@@ -63,8 +63,7 @@ export class VerifyEtService {
       .trim()
       .replace(/\/+$/, '');
     this.webhookUrl =
-      explicit ||
-      (publicBase ? `${publicBase}/api/webhooks/verify-et` : '');
+      explicit || (publicBase ? `${publicBase}/api/webhooks/verify-et` : '');
   }
 
   isEnabled(): boolean {
@@ -97,7 +96,10 @@ export class VerifyEtService {
     }
 
     const paymentInfo = await this.settingsService.getPaymentInfo();
-    const body = this.buildPayload({ ...request, referenceCode: ref }, paymentInfo);
+    const body = this.buildPayload(
+      { ...request, referenceCode: ref },
+      paymentInfo,
+    );
     if (!body) {
       return {
         outcome: 'unsupported',
@@ -201,12 +203,12 @@ export class VerifyEtService {
         }
 
         const data = this.unwrapData(json);
-        const processingStatus = String(
+        const rawStatus =
           data?.processingStatus ??
-            (json.verification as Record<string, unknown> | undefined)
-              ?.processingStatus ??
-            '',
-        ).toLowerCase();
+          (json.verification as Record<string, unknown> | undefined)
+            ?.processingStatus;
+        const processingStatus =
+          typeof rawStatus === 'string' ? rawStatus.toLowerCase() : '';
 
         if (processingStatus === 'failed') {
           return {
@@ -225,7 +227,9 @@ export class VerifyEtService {
           return this.parseCompletedResponse(envelope, expectedAmount);
         }
       } catch (err) {
-        this.logger.warn(`Verify.ET poll attempt ${attempt + 1} failed: ${err}`);
+        this.logger.warn(
+          `Verify.ET poll attempt ${attempt + 1} failed: ${err}`,
+        );
       }
     }
 
@@ -253,14 +257,13 @@ export class VerifyEtService {
 
     const verified = Boolean(data.verified);
     const amount = Number(data.amount) || 0;
-    const senderName = String(data.senderName || '');
+    const senderName =
+      typeof data.senderName === 'string' ? data.senderName : '';
     const settlement = data.settlementAccountMatch as
-      | Record<string, unknown>
-      | undefined;
+      Record<string, unknown> | undefined;
     const receiverMatched = settlement?.matched === true;
     const confirmation = data.confirmationHistory as
-      | Record<string, unknown>
-      | undefined;
+      Record<string, unknown> | undefined;
     const isFirstUse = confirmation?.isFirstConfirmation !== false;
     const requestId = typeof json.requestId === 'string' ? json.requestId : '';
 
@@ -371,8 +374,10 @@ export class VerifyEtService {
         const d = new Date(ms);
         if (!Number.isNaN(d.getTime())) return d;
       }
-      const d = new Date(String(raw));
-      if (!Number.isNaN(d.getTime())) return d;
+      if (typeof raw === 'string') {
+        const d = new Date(raw);
+        if (!Number.isNaN(d.getTime())) return d;
+      }
     }
     return null;
   }
@@ -433,16 +438,16 @@ export class VerifyEtService {
   }
 
   /** Live status + result payload for one verification request */
-  async getVerificationDetail(requestId: string): Promise<Record<string, unknown> | null> {
+  async getVerificationDetail(
+    requestId: string,
+  ): Promise<Record<string, unknown> | null> {
     if (!this.isEnabled() || !requestId) return null;
     try {
       const res = await fetch(`${this.baseUrl}/api/verify/${requestId}`, {
         headers: this.authHeaders(),
       });
       if (!res.ok) {
-        this.logger.warn(
-          `Verify.ET detail ${requestId} → HTTP ${res.status}`,
-        );
+        this.logger.warn(`Verify.ET detail ${requestId} → HTTP ${res.status}`);
         return null;
       }
       return (await res.json()) as Record<string, unknown>;

@@ -12,6 +12,7 @@ import { Customer } from '../customer/customer.entity.js';
 
 export interface CartItemData {
   productId: string;
+  variantId?: string | null;
   quantity: number;
 }
 

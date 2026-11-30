@@ -2,6 +2,7 @@ import { Module, forwardRef } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Order } from './order.entity.js';
 import { Product } from '../product/product.entity.js';
+import { ProductVariant } from '../product/product-variant.entity.js';
 import { PickupLocation } from '../pickup-location/pickup-location.entity.js';
 import { Customer } from '../customer/customer.entity.js';
 import { OrderService } from './order.service.js';
@@ -13,7 +14,13 @@ import { PaymentModule } from '../payment/payment.module.js';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([Order, Product, PickupLocation, Customer]),
+    TypeOrmModule.forFeature([
+      Order,
+      Product,
+      ProductVariant,
+      PickupLocation,
+      Customer,
+    ]),
     forwardRef(() => TelegramModule),
     NotificationModule,
     forwardRef(() => SettingsModule),

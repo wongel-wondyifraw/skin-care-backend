@@ -108,7 +108,8 @@ export class VerifyEtWebhookController {
 
     for (const order of balanceOrders) {
       const remaining = this.orderService.remainingDue(order);
-      const expected = remaining > 0.01 ? remaining : this.orderService.lineTotal(order);
+      const expected =
+        remaining > 0.01 ? remaining : this.orderService.lineTotal(order);
       const result = this.verifyEtService.parseCompletedResponse(
         payload,
         expected,
