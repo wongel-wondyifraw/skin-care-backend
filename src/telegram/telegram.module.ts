@@ -44,15 +44,18 @@ import { LocationModule } from '../location/location.module.js';
           (config.get<string>('TELEGRAM_USE_WEBHOOK') || '').toLowerCase() ===
           'true';
 
+        const isDummyToken =
+          token.startsWith('your_') || token.includes('placeholder');
+        const disablePolling = useWebhook || isDummyToken;
+
         new Logger('TelegramModule').log(
-          `Telegram mode: ${useWebhook ? 'webhook (Telegraf polling disabled)' : 'polling'}`,
+          `Telegram mode: ${disablePolling ? (useWebhook ? 'webhook' : 'polling disabled (placeholder token)') : 'polling'}`,
         );
 
         return {
           token,
-          // When using webhooks we mount the handler ourselves in main.ts,
-          // so tell Telegraf NOT to start its own polling loop.
-          launchOptions: useWebhook ? false : undefined,
+          // When using webhooks or placeholder token, tell Telegraf NOT to start its own polling loop.
+          launchOptions: disablePolling ? false : undefined,
         };
       },
     }),
