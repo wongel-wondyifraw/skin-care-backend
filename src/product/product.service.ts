@@ -210,16 +210,11 @@ export class ProductService implements OnModuleInit {
       .skip((page - 1) * pageSize)
       .take(pageSize);
 
-    // Many-to-many joins make TypeORM use SELECT DISTINCT. Postgres then requires
-    // ORDER BY expressions to appear in the select list — avoid bare LOWER(...).
     const sort = query.sort === 'recent' ? 'recent' : 'name';
     if (sort === 'recent') {
       qb.orderBy('product.createdAt', 'DESC');
     } else {
-      qb.addSelect('LOWER(product.name)', 'product_name_sort').orderBy(
-        'product_name_sort',
-        'ASC',
-      );
+      qb.orderBy('product.name', 'ASC');
     }
 
     const search = query.search?.trim();
@@ -257,15 +252,7 @@ export class ProductService implements OnModuleInit {
       );
     }
 
-    const items = await qb.getMany();
-    const total = await qb
-      .clone()
-      .skip(undefined)
-      .take(undefined)
-      .orderBy()
-      .select('product.id')
-      .distinct(true)
-      .getCount();
+    const [items, total] = await qb.getManyAndCount();
 
     return {
       items: items.map((p) => this.hydrateLegacySkinTypes(p)),

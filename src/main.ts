@@ -20,6 +20,27 @@ async function bootstrap() {
   );
   app.use(cookieParser());
 
+  const configuredOrigins = (process.env.FRONTEND_URL || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const isAllowedOrigin = (origin?: string) => {
+    if (!origin) return true;
+    if (configuredOrigins.includes(origin)) return true;
+    if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin))
+      return true;
+    if (/^https:\/\/[a-zA-Z0-9_-]+\.vercel\.app$/.test(origin)) return true;
+    return false;
+  };
+
+  app.enableCors({
+    origin: (origin: string | undefined, callback) => {
+      callback(null, isAllowedOrigin(origin));
+    },
+    credentials: true,
+  });
+
   // Local storage: ensure uploads directory and subdirectories exist
   const uploadsDir = path.join(process.cwd(), 'uploads');
   fs.mkdirSync(path.join(uploadsDir, 'products'), { recursive: true });
@@ -30,35 +51,12 @@ async function bootstrap() {
   app.use('/uploads', express.static(uploadsDir));
   app.use('/api/uploads', express.static(uploadsDir));
 
-  // Serve direct sub-routes as requested (/products, /recipient, /receipts, /face)
+  // Serve direct sub-routes for legacy image links (/products, /recipient, /receipts, /face)
+  // NOTE: Do NOT mount /api/products as static because /api/products is the REST API endpoint!
   app.use('/products', express.static(path.join(uploadsDir, 'products')));
-  app.use('/api/products', express.static(path.join(uploadsDir, 'products')));
-
   app.use('/receipts', express.static(path.join(uploadsDir, 'receipts')));
   app.use('/recipient', express.static(path.join(uploadsDir, 'receipts')));
-  app.use('/api/receipts', express.static(path.join(uploadsDir, 'receipts')));
-  app.use('/api/recipient', express.static(path.join(uploadsDir, 'receipts')));
-
   app.use('/face', express.static(path.join(uploadsDir, 'face')));
-  app.use('/api/face', express.static(path.join(uploadsDir, 'face')));
-
-  const configuredOrigins = (process.env.FRONTEND_URL || '')
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
-
-  const isAllowedOrigin = (origin?: string) => {
-    if (!origin) return true;
-    if (configuredOrigins.includes(origin)) return true;
-    return /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
-  };
-
-  app.enableCors({
-    origin: (origin: string | undefined, callback) => {
-      callback(null, isAllowedOrigin(origin));
-    },
-    credentials: true,
-  });
 
   app.useGlobalPipes(
     new ValidationPipe({
