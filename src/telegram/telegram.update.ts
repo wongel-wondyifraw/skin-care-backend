@@ -38,7 +38,15 @@ import {
 const CATALOG_PAGE_SIZE = 8;
 const MAX_PRODUCT_CARDS = 3;
 
-type ReplyButton = { text: string; web_app?: { url: string } };
+type ReplyButton = {
+  text: string;
+  web_app?: { url: string };
+  /** Bot API 9.4+: premium emoji icon (requires the bot owner to have Premium). */
+  icon_custom_emoji_id?: string;
+};
+
+/** 🛍 premium shopping-bag emoji shown on the Order Now button. */
+const DEFAULT_ORDER_EMOJI_ID = '5373052667671093676';
 
 /** Sticky submenu after tapping Products (fallback when Mini App URL is unset) */
 const PRODUCTS_KEYBOARD = {
@@ -85,15 +93,32 @@ export class TelegramUpdate {
     return raw.replace(/\/+$/, '');
   }
 
+  /**
+   * Premium emoji for the Order Now button. Override with
+   * TELEGRAM_ORDER_EMOJI_ID; set it to "none" to show no icon.
+   */
+  private orderEmojiId(): string | undefined {
+    const raw = (
+      this.config.get<string>('TELEGRAM_ORDER_EMOJI_ID') ?? ''
+    ).trim();
+    if (raw.toLowerCase() === 'none') return undefined;
+    return /^\d+$/.test(raw) ? raw : DEFAULT_ORDER_EMOJI_ID;
+  }
+
   private productsButton(telegramId?: number): ReplyButton {
+    const icon = this.orderEmojiId();
+    const button: ReplyButton = {
+      text: 'Order Now',
+      ...(icon ? { icon_custom_emoji_id: icon } : {}),
+    };
     const base = this.shopWebAppUrl();
-    if (!base) return { text: 'Order Now' };
+    if (!base) return button;
     if (!telegramId) {
-      return { text: 'Order Now', web_app: { url: base } };
+      return { ...button, web_app: { url: base } };
     }
     const sep = base.includes('?') ? '&' : '?';
     return {
-      text: 'Order Now',
+      ...button,
       web_app: { url: `${base}${sep}telegramId=${telegramId}` },
     };
   }
@@ -1407,19 +1432,45 @@ export class TelegramUpdate {
         ctx.from!.id,
       );
       if (customer) {
+        // Still log it so admins can see/answer it from the console.
         try {
           await this.customerMessageService.recordInbound(customer.id, text);
-          await ctx.reply(
-            `Thanks — our team received your message and will reply here soon.`,
-            { reply_markup: this.userKeyboard(ctx.from?.id) },
-          );
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           this.logger.warn(`Failed to store inbound message: ${msg}`);
         }
+        await ctx.reply(await this.freeTextGuidance(), {
+          reply_markup: this.userKeyboard(ctx.from?.id),
+        });
+      } else {
+        await ctx.reply(
+          `Welcome to Medaf Wholesale.\n\n` +
+            `Please tap /start to create your account. Once registered, ` +
+            `you can browse our catalog and place orders right here in Telegram.`,
+        );
       }
     }
     return;
+  }
+
+  /** Reply to free text: point customers to the shop instead of a vague "we'll reply". */
+  private async freeTextGuidance(): Promise<string> {
+    let support = '';
+    try {
+      const phone = (await this.settingsService.getSupportPhone())?.trim();
+      if (phone && !/X{4,}/i.test(phone)) {
+        support = `\n\nFor questions about an existing order, call us at ${phone}.`;
+      }
+    } catch {
+      // support line is optional
+    }
+    return (
+      `Thank you for contacting Medaf Wholesale.\n\n` +
+      `To browse products and place an order, please tap the "Order Now" ` +
+      `button below. You can view prices, choose options and complete ` +
+      `checkout directly in Telegram.` +
+      support
+    );
   }
 
   private isPhotoMessage(ctx: Context): boolean {
