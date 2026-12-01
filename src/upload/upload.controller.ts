@@ -38,7 +38,9 @@ export class UploadController {
         url: result.secure_url,
         assetId: result.asset_id,
       };
-    } catch {
+    } catch (err) {
+      // Keep specific, user-actionable messages (e.g. unsupported HEIC).
+      if (err instanceof BadRequestException) throw err;
       throw new BadRequestException('Image upload failed');
     }
   }

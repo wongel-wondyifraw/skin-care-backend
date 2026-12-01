@@ -66,7 +66,8 @@ class ShopOrderItemDto {
 
   @Type(() => Number)
   @IsNumber()
-  @Min(6, { message: 'Minimum wholesale quantity is 6 per item' })
+  // MOQ (6) is enforced per product across variants in OrderService.
+  @Min(1, { message: 'Quantity must be at least 1' })
   quantity: number;
 }
 
@@ -128,7 +129,8 @@ class CartItemDto {
 
   @Type(() => Number)
   @IsNumber()
-  @Min(6, { message: 'Minimum wholesale quantity is 6 per item' })
+  // MOQ (6) is enforced per product across variants in OrderService.
+  @Min(1, { message: 'Quantity must be at least 1' })
   quantity: number;
 }
 

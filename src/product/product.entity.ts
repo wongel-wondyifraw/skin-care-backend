@@ -70,6 +70,14 @@ export class Product {
   @Column({ type: 'int', default: 0 })
   stock: number;
 
+  /**
+   * Skincare products carry skin-type matching (filters, face-scan advice).
+   * General wholesale merchandise (tools, accessories, cosmetics…) does not.
+   */
+  @Index()
+  @Column({ type: 'boolean', default: true })
+  isSkincare: boolean;
+
   @Column({ type: 'boolean', default: false })
   hasVariants: boolean;
 

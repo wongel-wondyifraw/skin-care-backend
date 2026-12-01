@@ -60,6 +60,7 @@ export class ProductController {
     @Query('stock') stock?: 'all' | 'in_stock' | 'low_stock' | 'out_of_stock',
     @Query('sort') sort?: 'name' | 'recent',
     @Query('discounted') discounted?: string,
+    @Query('productType') productType?: 'all' | 'skincare' | 'general',
   ) {
     return this.productService.findPage({
       page: page ? Number(page) : undefined,
@@ -71,6 +72,7 @@ export class ProductController {
       sort,
       discounted:
         discounted === '1' || discounted === 'true' || discounted === 'yes',
+      productType,
     });
   }
 

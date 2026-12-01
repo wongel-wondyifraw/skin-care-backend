@@ -1,6 +1,7 @@
 import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import cookieParser from 'cookie-parser';
+import compression from 'compression';
 import helmet from 'helmet';
 import express from 'express';
 import path from 'node:path';
@@ -19,6 +20,9 @@ async function bootstrap() {
     }),
   );
   app.use(cookieParser());
+  // Gzip JSON/text responses (catalog payloads shrink ~80%). Images are
+  // already compressed formats and are skipped by the default filter.
+  app.use(compression({ threshold: 1024 }));
 
   const configuredOrigins = (process.env.FRONTEND_URL || '')
     .split(',')
@@ -47,16 +51,34 @@ async function bootstrap() {
   fs.mkdirSync(path.join(uploadsDir, 'receipts'), { recursive: true });
   fs.mkdirSync(path.join(uploadsDir, 'face'), { recursive: true });
 
+  // Uploaded files get random UUID names and are never overwritten, so they
+  // can be cached by browsers / Telegram / CDNs for a year without revalidation.
+  const staticOpts: Parameters<typeof express.static>[1] = {
+    maxAge: '365d',
+    immutable: true,
+    index: false,
+    fallthrough: true,
+  };
+
   // Serve static assets from /uploads
-  app.use('/uploads', express.static(uploadsDir));
-  app.use('/api/uploads', express.static(uploadsDir));
+  app.use('/uploads', express.static(uploadsDir, staticOpts));
+  app.use('/api/uploads', express.static(uploadsDir, staticOpts));
 
   // Serve direct sub-routes for legacy image links (/products, /recipient, /receipts, /face)
   // NOTE: Do NOT mount /api/products as static because /api/products is the REST API endpoint!
-  app.use('/products', express.static(path.join(uploadsDir, 'products')));
-  app.use('/receipts', express.static(path.join(uploadsDir, 'receipts')));
-  app.use('/recipient', express.static(path.join(uploadsDir, 'receipts')));
-  app.use('/face', express.static(path.join(uploadsDir, 'face')));
+  app.use(
+    '/products',
+    express.static(path.join(uploadsDir, 'products'), staticOpts),
+  );
+  app.use(
+    '/receipts',
+    express.static(path.join(uploadsDir, 'receipts'), staticOpts),
+  );
+  app.use(
+    '/recipient',
+    express.static(path.join(uploadsDir, 'receipts'), staticOpts),
+  );
+  app.use('/face', express.static(path.join(uploadsDir, 'face'), staticOpts));
 
   app.useGlobalPipes(
     new ValidationPipe({

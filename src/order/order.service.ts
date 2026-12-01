@@ -51,6 +51,8 @@ export interface CreateOrderCustomerOptions {
   paymentEvidence?: string | null;
 }
 
+/** Wholesale minimum per product (summed across its variants). */
+export const MIN_UNITS_PER_PRODUCT = 6;
 @Injectable()
 export class OrderService implements OnModuleInit {
   private readonly logger = new Logger(OrderService.name);
@@ -256,6 +258,23 @@ export class OrderService implements OnModuleInit {
       throw new BadRequestException('Add at least one product to order');
     }
 
+    // Merge duplicate product+variant lines so stock and MOQ are checked once.
+    const merged = new Map<
+      string,
+      { productId: string; variantId?: string | null; quantity: number }
+    >();
+    for (const line of items) {
+      const key = `${line.productId}:${line.variantId ?? ''}`;
+      const qty = Math.floor(Number(line.quantity) || 0);
+      const prev = merged.get(key);
+      merged.set(key, {
+        productId: line.productId,
+        variantId: line.variantId ?? null,
+        quantity: (prev?.quantity ?? 0) + qty,
+      });
+    }
+    items = [...merged.values()];
+
     const opts: CreateOrderCustomerOptions =
       typeof options === 'string'
         ? { deliveryAddress: options }
@@ -290,11 +309,12 @@ export class OrderService implements OnModuleInit {
     });
     const productById = new Map(products.map((p) => [p.id, p]));
 
+    const unitsByProduct = new Map<string, number>();
     for (const line of items) {
       const quantity = Math.floor(Number(line.quantity));
-      if (!Number.isFinite(quantity) || quantity < 6) {
+      if (!Number.isFinite(quantity) || quantity < 1) {
         throw new BadRequestException(
-          'Minimum wholesale order is 6 units per item',
+          'Each option needs a quantity of at least 1',
         );
       }
 
@@ -302,6 +322,15 @@ export class OrderService implements OnModuleInit {
       if (!product) {
         throw new NotFoundException(`Product ${line.productId} not found`);
       }
+      if (product.variants?.length && !line.variantId) {
+        throw new BadRequestException(
+          `Choose an option for ${product.name} before ordering`,
+        );
+      }
+      unitsByProduct.set(
+        product.id,
+        (unitsByProduct.get(product.id) ?? 0) + quantity,
+      );
 
       let variantLabel: string | null = null;
       let unitPrice: number;
@@ -341,6 +370,35 @@ export class OrderService implements OnModuleInit {
         variantId: variant?.id ?? null,
         variantLabel,
       });
+    }
+
+    // Wholesale MOQ applies per product — options can be mixed (e.g. 3 red + 3 blue).
+    for (const [productId, units] of unitsByProduct) {
+      if (units < MIN_UNITS_PER_PRODUCT) {
+        const name = productById.get(productId)?.name ?? 'this product';
+        throw new BadRequestException(
+          `Minimum wholesale order is ${MIN_UNITS_PER_PRODUCT} units per product — add ${MIN_UNITS_PER_PRODUCT - units} more of ${name} (any option).`,
+        );
+      }
+    }
+
+    // Check stock BEFORE verifying payment, so a customer is never charged
+    // for an order that would then fail half-way through stock reservation.
+    for (const info of productInfos) {
+      const available = info.variantId
+        ? (info.product.variants?.find((v) => v.id === info.variantId)?.stock ??
+          0)
+        : (info.product.stock ?? 0);
+      if (info.quantity > available) {
+        const label = info.variantLabel
+          ? `${info.product.name} (${info.variantLabel})`
+          : info.product.name;
+        throw new BadRequestException(
+          available > 0
+            ? `Only ${available} left of ${label}. Please lower the quantity.`
+            : `${label} is out of stock.`,
+        );
+      }
     }
 
     const grandTotal = subtotal + deliveryFee;

@@ -5,9 +5,13 @@ import { ProductVariant } from './product-variant.entity';
 import { SkinType } from '../skin-type/skin-type.entity';
 import { ProductService } from './product.service';
 import { ProductController } from './product.controller';
+import { UploadModule } from '../upload/upload.module.js';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([Product, SkinType, ProductVariant])],
+  imports: [
+    TypeOrmModule.forFeature([Product, SkinType, ProductVariant]),
+    UploadModule,
+  ],
   providers: [ProductService],
   controllers: [ProductController],
   exports: [ProductService],

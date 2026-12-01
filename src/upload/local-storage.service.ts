@@ -8,6 +8,11 @@ import { ConfigService } from '@nestjs/config';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import sharp from 'sharp';
+
+/** Longest edge for catalog images — plenty for 3x phone screens. */
+const PRODUCT_MAX_EDGE = 1600;
+const PRODUCT_WEBP_QUALITY = 82;
 
 export interface StorageUploadResult {
   asset_id: string;
@@ -124,10 +129,18 @@ export class LocalStorageService implements OnModuleInit {
 
     // Generate unique asset ID
     const assetId = randomUUID();
-    const ext = this.extensionFromMimeOrName(
+    let ext = this.extensionFromMimeOrName(
       options?.mimeType,
       options?.originalName,
     );
+
+    // Catalog photos are normalised (rotate, resize, strip EXIF, WebP).
+    // Receipts and face scans keep their original bytes for OCR / analysis.
+    if (folder === 'products') {
+      const optimized = await this.optimizeProductImage(buffer, ext);
+      buffer = optimized.buffer;
+      ext = optimized.ext;
+    }
     const filename = `${assetId}${ext}`;
     const filePath = path.join(targetDir, filename);
 
@@ -146,6 +159,65 @@ export class LocalStorageService implements OnModuleInit {
       folder,
       filename,
     };
+  }
+
+  /**
+   * Phone photos are often 4–8 MB, sideways (EXIF rotation) and carry GPS
+   * metadata. Re-encode to WebP at a sane size: typically 90%+ smaller,
+   * which makes the Telegram catalog load far faster on mobile data.
+   */
+  private async optimizeProductImage(
+    buffer: Buffer,
+    ext: string,
+  ): Promise<{ buffer: Buffer; ext: string }> {
+    // Keep animated GIFs as-is.
+    if (ext === '.gif') return { buffer, ext };
+    try {
+      const out = await sharp(buffer, { failOn: 'none' })
+        .rotate() // honour EXIF orientation, then drop it
+        .resize({
+          width: PRODUCT_MAX_EDGE,
+          height: PRODUCT_MAX_EDGE,
+          fit: 'inside',
+          withoutEnlargement: true,
+        })
+        .webp({ quality: PRODUCT_WEBP_QUALITY, effort: 4 })
+        .toBuffer();
+      this.logger.debug(
+        `Optimised product image ${buffer.length} → ${out.length} bytes`,
+      );
+      return { buffer: out, ext: '.webp' };
+    } catch (err) {
+      if (ext === '.heic' || ext === '.heif') {
+        throw new BadRequestException(
+          'iPhone HEIC photos are not supported. Please upload a JPG, PNG or WebP image.',
+        );
+      }
+      this.logger.warn(
+        `Image optimisation skipped: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return { buffer, ext };
+    }
+  }
+
+  /**
+   * Delete a product image we stored locally, given its public URL.
+   * Only touches files inside uploads/products — never receipts or face scans,
+   * and never remote (e.g. Cloudinary) URLs.
+   */
+  async deleteProductImageByUrl(url?: string | null): Promise<boolean> {
+    if (!url) return false;
+    const match = /\/uploads\/products\/([A-Za-z0-9._-]+)$/.exec(
+      url.split('?')[0],
+    );
+    if (!match) return false;
+    const fullPath = path.join(this.uploadsRoot, 'products', match[1]);
+    try {
+      await fs.promises.unlink(fullPath);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   getLocalFilePath(folder: string, filename: string): string {

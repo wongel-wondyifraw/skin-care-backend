@@ -12,6 +12,7 @@ import { Product } from './product.entity';
 import { ProductVariant, VariantType } from './product-variant.entity';
 import { SkinType } from '../skin-type/skin-type.entity';
 import { clampDiscountPercent } from './product-pricing';
+import { LocalStorageService } from '../upload/local-storage.service.js';
 
 export interface PaginatedResult<T> {
   items: T[];
@@ -30,6 +31,8 @@ export interface ProductListQuery {
   sort?: 'name' | 'recent';
   /** When true, only products with discountPercent > 0 */
   discounted?: boolean;
+  /** Filter by product type: skincare vs general merchandise */
+  productType?: 'all' | 'skincare' | 'general';
 }
 
 export type VariantInput = {
@@ -58,6 +61,8 @@ export type ProductWriteInput = {
   discountPercent?: number;
   hasVariants?: boolean;
   variants?: VariantInput[];
+  /** false = general merchandise (no skin types). Defaults to true. */
+  isSkincare?: boolean;
 };
 
 @Injectable()
@@ -72,7 +77,38 @@ export class ProductService implements OnModuleInit {
     @InjectRepository(ProductVariant)
     private variantRepository: Repository<ProductVariant>,
     private dataSource: DataSource,
+    private readonly storage: LocalStorageService,
   ) {}
+
+  private imageUrlsOf(product: Product): string[] {
+    return [
+      product.image,
+      ...(product.variants ?? []).map((v) => v.image),
+    ].filter((u): u is string => Boolean(u));
+  }
+
+  /**
+   * Delete locally stored images that no product or variant references any
+   * more (replaced photos, removed variants, deleted products). Best-effort:
+   * never blocks or fails the request.
+   */
+  private async cleanupUnusedImages(urls: string[]): Promise<void> {
+    for (const url of new Set(urls)) {
+      try {
+        const [inProducts, inVariants] = await Promise.all([
+          this.productRepository.count({ where: { image: url } }),
+          this.variantRepository.count({ where: { image: url } }),
+        ]);
+        if (inProducts + inVariants === 0) {
+          await this.storage.deleteProductImageByUrl(url);
+        }
+      } catch (err) {
+        this.logger.warn(
+          `Image cleanup skipped for ${url}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+  }
 
   /** Additive schema fixes for production DBs where synchronize lagged (e.g. pooler). */
   async onModuleInit() {
@@ -92,6 +128,10 @@ export class ProductService implements OnModuleInit {
       await this.dataSource.query(`
         ALTER TABLE products
         ADD COLUMN IF NOT EXISTS "hasVariants" boolean DEFAULT false NOT NULL
+      `);
+      await this.dataSource.query(`
+        ALTER TABLE products
+        ADD COLUMN IF NOT EXISTS "isSkincare" boolean DEFAULT true NOT NULL
       `);
       await this.clearExpiredDiscounts();
       // Periodically clear expired timed discounts (best-effort).
@@ -145,6 +185,7 @@ export class ProductService implements OnModuleInit {
 
   private hydrateLegacySkinTypes(product: Product): Product {
     if (
+      product.isSkincare !== false &&
       (!product.skinTypes || product.skinTypes.length === 0) &&
       product.skinType
     ) {
@@ -246,6 +287,12 @@ export class ProductService implements OnModuleInit {
       qb.andWhere('product.stock > 0');
     }
 
+    if (query.productType === 'skincare') {
+      qb.andWhere('product.isSkincare = true');
+    } else if (query.productType === 'general') {
+      qb.andWhere('product.isSkincare = false');
+    }
+
     if (query.discounted) {
       qb.andWhere('product.discountPercent > 0').andWhere(
         '(product.discountEndsAt IS NULL OR product.discountEndsAt > NOW())',
@@ -264,6 +311,7 @@ export class ProductService implements OnModuleInit {
 
   async findCatalogForAdvice(limit = 100): Promise<Product[]> {
     const products = await this.productRepository.find({
+      where: { isSkincare: true },
       relations: {
         category: true,
         skinType: true,
@@ -412,7 +460,8 @@ export class ProductService implements OnModuleInit {
       );
     }
 
-    const skinTypes = await this.resolveSkinTypes(data);
+    const isSkincare = data.isSkincare !== false;
+    const skinTypes = isSkincare ? await this.resolveSkinTypes(data) : [];
     const hasVariants = Boolean(
       data.hasVariants && data.variants && data.variants.length > 0,
     );
@@ -443,6 +492,7 @@ export class ProductService implements OnModuleInit {
       discountEndsAt: null,
       skinTypes,
       skinTypeId: skinTypes[0]?.id ?? null,
+      isSkincare,
       hasVariants,
     });
 
@@ -520,6 +570,7 @@ export class ProductService implements OnModuleInit {
 
   async update(id: string, data: ProductWriteInput): Promise<Product> {
     const product = await this.findHydratedById(id);
+    const previousImages = this.imageUrlsOf(product);
 
     if (data.name !== undefined) {
       const name = data.name.trim();
@@ -541,7 +592,18 @@ export class ProductService implements OnModuleInit {
       if (product.discountPercent <= 0) product.discountEndsAt = null;
     }
 
-    if (data.skinTypeIds !== undefined || data.skinTypeId !== undefined) {
+    if (data.isSkincare !== undefined) {
+      product.isSkincare = data.isSkincare !== false;
+    }
+    if (!product.isSkincare) {
+      // General merchandise never carries skin types.
+      product.skinTypes = [];
+      product.skinTypeId = null;
+    } else if (
+      data.skinTypeIds !== undefined ||
+      data.skinTypeId !== undefined ||
+      data.isSkincare === true
+    ) {
       const skinTypes = await this.resolveSkinTypes(data);
       product.skinTypes = skinTypes;
       product.skinTypeId = skinTypes[0]?.id ?? null;
@@ -600,11 +662,16 @@ export class ProductService implements OnModuleInit {
           });
         });
 
-        await this.variantRepository.save(toSave);
+        const savedVariants = await this.variantRepository.save(toSave);
         product.stock = toSave.reduce((sum, v) => sum + (v.stock ?? 0), 0);
+        // `variants` cascades on save: it must hold the fresh rows, otherwise
+        // the stale list loaded above overwrites these edits (and can
+        // resurrect removed variants).
+        product.variants = savedVariants;
       } else {
         product.hasVariants = false;
         await this.variantRepository.delete({ productId: product.id });
+        product.variants = [];
         if (data.stock !== undefined) {
           product.stock = data.stock;
         }
@@ -614,13 +681,23 @@ export class ProductService implements OnModuleInit {
     }
 
     await this.productRepository.save(product);
-    return this.findHydratedById(id);
+    const updated = await this.findHydratedById(id);
+    const stillUsed = new Set(this.imageUrlsOf(updated));
+    void this.cleanupUnusedImages(
+      previousImages.filter((u) => !stillUsed.has(u)),
+    );
+    return updated;
   }
 
   async remove(id: string): Promise<void> {
+    const existing = await this.productRepository.findOne({
+      where: { id },
+      relations: { variants: true },
+    });
     const result = await this.productRepository.delete(id);
     if (result.affected === 0) {
       throw new NotFoundException(`Product with ID ${id} not found`);
     }
+    if (existing) void this.cleanupUnusedImages(this.imageUrlsOf(existing));
   }
 }
