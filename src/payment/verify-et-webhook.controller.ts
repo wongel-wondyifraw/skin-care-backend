@@ -14,7 +14,10 @@ import { OrderService } from '../order/order.service.js';
 import { VerifyEtService } from './verify-et.service.js';
 import { NotificationService } from '../notification/notification.service.js';
 
-@Controller('api/webhooks')
+// With the global 'api' prefix this serves /api/webhooks/verify-et (the URL
+// VerifyEtService registers). The legacy doubled path /api/api/webhooks/...
+// is kept so any callback URL already configured keeps working.
+@Controller(['webhooks', 'api/webhooks'])
 export class VerifyEtWebhookController {
   private readonly logger = new Logger(VerifyEtWebhookController.name);
 
