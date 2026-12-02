@@ -95,6 +95,9 @@ async function bootstrap() {
   webhookService.mount(app);
 
   const port = process.env.PORT ?? 4000;
+  // Close the DB pool when Passenger/cPanel stops or recycles this process,
+  // so old processes don't keep Postgres connection slots busy.
+  app.enableShutdownHooks();
   await app.listen(port);
   console.log(`Backend running on http://localhost:${port}/api`);
 

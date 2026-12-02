@@ -1,6 +1,8 @@
 import { Injectable, Logger, BadRequestException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { InjectBot } from 'nestjs-telegraf';
 import { Telegraf } from 'telegraf';
+import { customerKeyboard } from './shop-keyboards.js';
 
 /**
  * Thin wrapper around bot.telegram.sendMessage().
@@ -11,7 +13,28 @@ import { Telegraf } from 'telegraf';
 export class TelegramService {
   private readonly logger = new Logger(TelegramService.name);
 
-  constructor(@InjectBot() private readonly bot: Telegraf) {}
+  constructor(
+    @InjectBot() private readonly bot: Telegraf,
+    private readonly config: ConfigService,
+  ) {}
+
+  /**
+   * After a customer registers in the Mini App, swap the bot's bottom
+   * "Register" button for "Order Now" with a short confirmation.
+   */
+  async sendRegistrationWelcome(
+    telegramId: number,
+    fullName: string,
+  ): Promise<boolean> {
+    const firstName = fullName.trim().split(/\s+/)[0] || fullName;
+    const keyboard = customerKeyboard(this.config, telegramId);
+    return this.sendMessageSafe(
+      String(telegramId),
+      `Welcome aboard, ${firstName}! Your Medaf Wholesale account is ready.\n\n` +
+        `Tap "Order Now" below any time to browse the catalog and place orders.`,
+      { reply_markup: keyboard },
+    );
+  }
 
   async sendMessage(
     chatId: string,

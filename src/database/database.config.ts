@@ -87,8 +87,16 @@ export function buildTypeOrmOptions(
     ssl,
     installExtensions,
     ...(installExtensions ? {} : { uuidExtension: 'pgcrypto' as const }),
-    // Shared hosting caps connections per user; keep the pool small there.
-    extra: { max: int(get('DB_POOL_MAX'), 10) },
+    // Shared hosting caps connections server-wide; keep the pool small and
+    // hand idle connections back quickly so sleeping/extra app processes
+    // don't hold slots ("remaining connection slots are reserved…").
+    extra: {
+      max: int(get('DB_POOL_MAX'), 10),
+      min: 0,
+      idleTimeoutMillis: int(get('DB_IDLE_TIMEOUT_MS'), 10_000),
+      connectionTimeoutMillis: int(get('DB_CONNECT_TIMEOUT_MS'), 15_000),
+      application_name: 'medaf-backend',
+    },
     retryAttempts: int(get('DB_RETRY_ATTEMPTS'), 10),
     retryDelay: 3000,
   };

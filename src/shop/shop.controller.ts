@@ -28,6 +28,8 @@ import {
   IsOptional,
   IsString,
   IsUUID,
+  Length,
+  Matches,
   Min,
   ValidateNested,
 } from 'class-validator';
@@ -54,6 +56,46 @@ class TelegramAuthDto {
   @IsOptional()
   @IsString()
   initData?: string;
+}
+
+class ShopRegisterDto {
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  telegramId?: number;
+
+  @IsOptional()
+  @IsString()
+  initData?: string;
+
+  @IsString()
+  @Length(2, 200)
+  fullName: string;
+
+  @IsOptional()
+  @IsString()
+  @Matches(/^@?[a-zA-Z0-9_]{5,32}$|^$/, {
+    message: 'Telegram username must be 5–32 letters, numbers or underscores',
+  })
+  telegramUsername?: string;
+
+  @IsString()
+  @Length(7, 30)
+  phone: string;
+
+  @IsString()
+  @Length(5, 500)
+  address: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  locationLat?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  locationLon?: number;
 }
 
 class ShopOrderItemDto {
@@ -175,6 +217,13 @@ export class ShopController {
   @HttpCode(HttpStatus.OK)
   login(@Body() body: TelegramAuthDto) {
     return this.shopAuthService.loginWithTelegramId(body.telegramId as number);
+  }
+
+  /** Mini App registration wizard (replaces the old chat-based sign-up). */
+  @Post('auth/register')
+  @HttpCode(HttpStatus.OK)
+  register(@Body() body: ShopRegisterDto) {
+    return this.shopAuthService.register(body);
   }
 
   @UseGuards(CustomerJwtAuthGuard)

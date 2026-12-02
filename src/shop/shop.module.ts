@@ -1,4 +1,4 @@
-import { Module } from '@nestjs/common';
+import { Module, forwardRef } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { JwtModule } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
@@ -12,6 +12,7 @@ import { CartModule } from '../cart/cart.module.js';
 import { UploadModule } from '../upload/upload.module.js';
 import { LocationModule } from '../location/location.module.js';
 import { PickupLocationModule } from '../pickup-location/pickup-location.module.js';
+import { TelegramModule } from '../telegram/telegram.module.js';
 import { ShopController } from './shop.controller.js';
 import { ShopAuthService } from './shop-auth.service.js';
 import { CustomerJwtStrategy } from './customer-jwt.strategy.js';
@@ -31,6 +32,7 @@ import { CustomerJwtAuthGuard } from './customer-jwt-auth.guard.js';
     PickupLocationModule,
     UploadModule,
     LocationModule,
+    forwardRef(() => TelegramModule),
     JwtModule.registerAsync({
       imports: [ConfigModule],
       inject: [ConfigService],

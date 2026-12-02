@@ -26,10 +26,15 @@ import {
   OrderSessionStore,
   ProfileEditSession,
   ProfileEditSessionStore,
-  RegistrationSession,
-  RegistrationSessionStore,
   ScanSessionStore,
 } from './registration.session.js';
+import {
+  REGISTER_PROMPT,
+  customerKeyboard,
+  orderNowButton,
+  registrationKeyboard,
+  type ReplyButton,
+} from './shop-keyboards.js';
 import {
   classifyFaceScanError,
   messageForInfraKind,
@@ -37,16 +42,6 @@ import {
 
 const CATALOG_PAGE_SIZE = 8;
 const MAX_PRODUCT_CARDS = 3;
-
-type ReplyButton = {
-  text: string;
-  web_app?: { url: string };
-  /** Bot API 9.4+: premium emoji icon (requires the bot owner to have Premium). */
-  icon_custom_emoji_id?: string;
-};
-
-/** 🛍 premium shopping-bag emoji shown on the Order Now button. */
-const DEFAULT_ORDER_EMOJI_ID = '5373052667671093676';
 
 /** Sticky submenu after tapping Products (fallback when Mini App URL is unset) */
 const PRODUCTS_KEYBOARD = {
@@ -60,7 +55,6 @@ const PRODUCTS_KEYBOARD = {
 @Update()
 export class TelegramUpdate {
   private readonly logger = new Logger(TelegramUpdate.name);
-  private readonly sessions = new RegistrationSessionStore();
   private readonly adminSessions = new AdminSessionStore();
   private readonly profileEditSessions = new ProfileEditSessionStore();
   private readonly orderSessions = new OrderSessionStore();
@@ -87,40 +81,9 @@ export class TelegramUpdate {
     private readonly locationIqService: LocationIqService,
   ) {}
 
-  private shopWebAppUrl(): string | null {
-    const raw = (this.config.get<string>('SHOP_WEBAPP_URL') || '').trim();
-    if (!raw) return null;
-    return raw.replace(/\/+$/, '');
-  }
-
-  /**
-   * Premium emoji for the Order Now button. Override with
-   * TELEGRAM_ORDER_EMOJI_ID; set it to "none" to show no icon.
-   */
-  private orderEmojiId(): string | undefined {
-    const raw = (
-      this.config.get<string>('TELEGRAM_ORDER_EMOJI_ID') ?? ''
-    ).trim();
-    if (raw.toLowerCase() === 'none') return undefined;
-    return /^\d+$/.test(raw) ? raw : DEFAULT_ORDER_EMOJI_ID;
-  }
-
+  /** "Order Now" — opens the shop Mini App. Only shown to registered customers. */
   private productsButton(telegramId?: number): ReplyButton {
-    const icon = this.orderEmojiId();
-    const button: ReplyButton = {
-      text: 'Order Now',
-      ...(icon ? { icon_custom_emoji_id: icon } : {}),
-    };
-    const base = this.shopWebAppUrl();
-    if (!base) return button;
-    if (!telegramId) {
-      return { ...button, web_app: { url: base } };
-    }
-    const sep = base.includes('?') ? '&' : '?';
-    return {
-      ...button,
-      web_app: { url: `${base}${sep}telegramId=${telegramId}` },
-    };
+    return orderNowButton(this.config, telegramId);
   }
 
   /** Strip emoji / symbols so old keyboards and plain labels both match. */
@@ -145,10 +108,27 @@ export class TelegramUpdate {
 
   /** Main user reply keyboard — Order Now opens the Mini App when configured. */
   private userKeyboard(telegramId?: number) {
-    return {
-      keyboard: [[this.productsButton(telegramId)]],
-      resize_keyboard: true,
-    };
+    return customerKeyboard(this.config, telegramId);
+  }
+
+  /** Bottom keyboard with a single "Register" button (opens the Mini App wizard). */
+  private registerKeyboard(telegramId?: number) {
+    return registrationKeyboard(this.config, telegramId);
+  }
+
+  /** Order Now for registered customers, Register for everyone else. */
+  private async keyboardFor(telegramId?: number) {
+    if (!telegramId) return this.registerKeyboard();
+    const customer = await this.customerService.findByTelegramId(telegramId);
+    return customer
+      ? this.userKeyboard(telegramId)
+      : this.registerKeyboard(telegramId);
+  }
+
+  private async promptRegistration(ctx: Context) {
+    await ctx.reply(REGISTER_PROMPT, {
+      reply_markup: this.registerKeyboard(ctx.from?.id),
+    });
   }
 
   private adminKeyboard(telegramId?: number) {
@@ -192,13 +172,13 @@ export class TelegramUpdate {
       return;
     }
 
-    this.sessions.set(chatId, { step: 'awaiting_name' });
-
     await ctx.reply(
-      `Welcome to Medaf Wholesale, ${firstName}! \n\n` +
-        `We offer quality products with wholesale bulk pricing and fast delivery.\n\n` +
-        `Let's get you registered — it only takes a moment.\n\n` +
-        `What is your full name?`,
+      `Welcome to Medaf Wholesale, ${firstName}!\n\n` +
+        `We supply quality products at wholesale prices with fast delivery.\n\n` +
+        `To get started, tap "Register" below and complete the short sign-up ` +
+        `form. Once you are registered, the "Order Now" button will appear ` +
+        `here so you can browse the catalog and place orders.`,
+      { reply_markup: this.registerKeyboard(telegramId) },
     );
   }
 
@@ -216,7 +196,7 @@ export class TelegramUpdate {
         `We're here to assist you! `,
       {
         parse_mode: 'Markdown',
-        reply_markup: this.userKeyboard(ctx.from?.id),
+        reply_markup: await this.keyboardFor(ctx.from?.id),
       },
     );
   }
@@ -230,13 +210,11 @@ export class TelegramUpdate {
     const telegramId = ctx.from!.id;
 
     // Clear any active flows so profile takes priority
-    this.sessions.delete(chatId);
+    this.profileEditSessions.delete(chatId);
 
     const customer = await this.customerService.findByTelegramId(telegramId);
     if (!customer) {
-      await ctx.reply(
-        `You are not registered yet. Send /start to create your profile.`,
-      );
+      await this.promptRegistration(ctx);
       return;
     }
 
@@ -278,10 +256,7 @@ export class TelegramUpdate {
 
     const customer = await this.customerService.findByTelegramId(telegramId);
     if (!customer) {
-      await ctx.reply(
-        `Please complete your registration first by sending /start.`,
-        { reply_markup: this.userKeyboard(ctx.from?.id) },
-      );
+      await this.promptRegistration(ctx);
       return;
     }
 
@@ -564,10 +539,7 @@ export class TelegramUpdate {
   ) {
     const customer = await this.customerService.findByTelegramId(ctx.from!.id);
     if (!customer) {
-      await ctx.reply(
-        `Please register first with /start before placing an order.`,
-        { reply_markup: this.userKeyboard(ctx.from?.id) },
-      );
+      await this.promptRegistration(ctx);
       return;
     }
 
@@ -955,7 +927,6 @@ export class TelegramUpdate {
       return;
     }
 
-    this.sessions.delete(chatId);
     this.profileEditSessions.delete(chatId);
 
     this.adminSessions.set(chatId, { step: 'awaiting_password' });
@@ -1100,10 +1071,7 @@ export class TelegramUpdate {
   private async showMyOrders(ctx: Context) {
     const customer = await this.customerService.findByTelegramId(ctx.from!.id);
     if (!customer) {
-      await ctx.reply(
-        `Please complete your registration first by sending /start.`,
-        { reply_markup: this.userKeyboard(ctx.from?.id) },
-      );
+      await this.promptRegistration(ctx);
       return;
     }
 
@@ -1232,6 +1200,19 @@ export class TelegramUpdate {
     if (adminSession?.step === 'awaiting_password') {
       await this.handleAdminPassword(ctx, chatId, text);
       return;
+    }
+
+    // ── Not registered yet: only offer the Register button ───────
+    // (Registration happens in the Mini App wizard.) Contact / location
+    // messages sent from the wizard are ignored quietly.
+    if (!this.adminSessions.isAuthenticated(chatId)) {
+      const registered = await this.customerService.findByTelegramId(
+        ctx.from!.id,
+      );
+      if (!registered) {
+        if (text) await this.promptRegistration(ctx);
+        return;
+      }
     }
 
     // ── Facial scan: Back / cancel MUST run before photo handling ─
@@ -1402,31 +1383,6 @@ export class TelegramUpdate {
       return;
     }
 
-    // ── Registration flow ────────────────────────────────────────
-    const session = this.sessions.get(chatId);
-    if (session) {
-      switch (session.step) {
-        case 'awaiting_name':
-          await this.handleName(ctx, chatId, session, message);
-          break;
-        case 'awaiting_username':
-          await this.handleUsername(ctx, chatId, session, message);
-          break;
-        case 'awaiting_phone':
-          await this.handlePhone(ctx, chatId, session, message);
-          break;
-        case 'awaiting_skin_type':
-          await this.handleSkinType(ctx, chatId, session, message);
-          break;
-        case 'awaiting_address':
-          await this.handleAddress(ctx, chatId, session, message);
-          break;
-        default:
-          break;
-      }
-      return;
-    }
-
     if (text && !this.isKnownKeyboardLabel(text)) {
       const customer = await this.customerService.findByTelegramId(
         ctx.from!.id,
@@ -1443,11 +1399,7 @@ export class TelegramUpdate {
           reply_markup: this.userKeyboard(ctx.from?.id),
         });
       } else {
-        await ctx.reply(
-          `Welcome to Medaf Wholesale.\n\n` +
-            `Please tap /start to create your account. Once registered, ` +
-            `you can browse our catalog and place orders right here in Telegram.`,
-        );
+        await this.promptRegistration(ctx);
       }
     }
     return;
@@ -1503,10 +1455,7 @@ export class TelegramUpdate {
   private async startFaceScan(ctx: Context, chatId: string) {
     const customer = await this.customerService.findByTelegramId(ctx.from!.id);
     if (!customer) {
-      await ctx.reply(
-        `Please complete your registration first by sending /start.`,
-        { reply_markup: this.userKeyboard(ctx.from?.id) },
-      );
+      await this.promptRegistration(ctx);
       return;
     }
 
@@ -3039,245 +2988,5 @@ export class TelegramUpdate {
       `Registered Customers (${total} total)\n\n${summary}${note}`,
       { reply_markup: this.adminKeyboard(ctx.from?.id) },
     );
-  }
-
-  // ─────────────────────────────────────────────
-  // Registration step handlers
-  // ─────────────────────────────────────────────
-
-  private async handleName(
-    ctx: Context,
-    chatId: string,
-    session: RegistrationSession,
-    message: Message.TextMessage,
-  ) {
-    const name = message.text?.trim();
-    if (!name || name.length < 2) {
-      await ctx.reply(
-        'Please enter your full name (at least 2 characters). | ሙሉ ስሞን ያስገቡ',
-      );
-      return;
-    }
-
-    session.fullName = name;
-    session.step = 'awaiting_username';
-    this.sessions.set(chatId, session);
-
-    const knownUsername = ctx.from?.username?.trim();
-    if (knownUsername) {
-      await ctx.reply(
-        `Great, ${name}! \n\nPlease share your Telegram username.\n` +
-          `We detected @${knownUsername} — tap the button below to use it, or type a different one.`,
-        {
-          reply_markup: {
-            keyboard: [[{ text: `@${knownUsername}` }], [{ text: 'Skip' }]],
-            resize_keyboard: true,
-            one_time_keyboard: true,
-          },
-        },
-      );
-      return;
-    }
-
-    await ctx.reply(
-      `Great, ${name}! \n\nPlease share your Telegram username (e.g. @yourname).\n` +
-        `Type it below, or tap Skip if you don't have one.`,
-      {
-        reply_markup: {
-          keyboard: [[{ text: 'Skip' }]],
-          resize_keyboard: true,
-          one_time_keyboard: true,
-        },
-      },
-    );
-  }
-
-  private async handleUsername(
-    ctx: Context,
-    chatId: string,
-    session: RegistrationSession,
-    message: Message.TextMessage,
-  ) {
-    const raw = message.text?.trim() ?? '';
-    const lower = raw.toLowerCase();
-
-    if (lower === 'skip' || lower === 'skip for now') {
-      session.telegramUsername = null;
-    } else {
-      const cleaned = raw.replace(/^@/, '').trim();
-      if (!/^[a-zA-Z0-9_]{5,32}$/.test(cleaned)) {
-        await ctx.reply(
-          'Please enter a valid Telegram username (5–32 letters, numbers, or underscores), or tap Skip.',
-        );
-        return;
-      }
-      session.telegramUsername = cleaned;
-    }
-
-    session.step = 'awaiting_phone';
-    this.sessions.set(chatId, session);
-
-    await ctx.reply(
-      `Thanks! \n\nNow please share your phone number | ስልኮን ያጋሩን.\n` +
-        `You can tap the button below or type it manually.`,
-      {
-        reply_markup: {
-          keyboard: [
-            [{ text: 'Share my phone number | ያጋሩ', request_contact: true }],
-          ],
-          resize_keyboard: true,
-          one_time_keyboard: true,
-        },
-      },
-    );
-  }
-
-  private async handlePhone(
-    ctx: Context,
-    chatId: string,
-    session: RegistrationSession,
-    message: Message.TextMessage & Message.ContactMessage,
-  ) {
-    let phone: string | undefined;
-
-    if ('contact' in message && message.contact?.phone_number) {
-      phone = message.contact.phone_number;
-    } else if ('text' in message && message.text) {
-      phone = message.text.trim();
-    }
-
-    if (!phone || phone.length < 7) {
-      await ctx.reply(
-        'Please share a valid phone number. | ያስገቡት ቁጥር ትክክል አይደለም በድጋሚ ይሞክሩ',
-      );
-      return;
-    }
-
-    session.phone = phone;
-    session.skinTypeId = null;
-    session.step = 'awaiting_address';
-    this.sessions.set(chatId, session);
-
-    await ctx.reply(
-      `Got it! \n\nFinally, what is your delivery location? Send us your GPS location or type your address.`,
-      {
-        reply_markup: {
-          keyboard: [[{ text: 'Share Location', request_location: true }]],
-          resize_keyboard: true,
-          one_time_keyboard: true,
-        },
-      },
-    );
-    return;
-  }
-
-  private async handleSkinType(
-    ctx: Context,
-    chatId: string,
-    session: RegistrationSession,
-    message: Message.TextMessage,
-  ) {
-    const input = message.text?.trim();
-    if (!input) {
-      await ctx.reply('Please select your skin type from the options.');
-      return;
-    }
-
-    const skinTypes = await this.skinTypeService.findAll();
-    const match = skinTypes.find(
-      (st) => st.name.toLowerCase() === input.toLowerCase(),
-    );
-
-    session.skinTypeId = match?.id ?? null;
-    session.step = 'awaiting_address';
-    this.sessions.set(chatId, session);
-
-    await ctx.reply(
-      `Got it — ${match ? match.name : input} skin! \n\n` +
-        `Almost done! What is your delivery location? Send us your GPS location or type your address.`,
-      {
-        reply_markup: {
-          keyboard: [[{ text: 'Share Location', request_location: true }]],
-          resize_keyboard: true,
-          one_time_keyboard: true,
-        },
-      },
-    );
-  }
-
-  private async handleAddress(
-    ctx: Context,
-    chatId: string,
-    session: RegistrationSession,
-    message: Message.TextMessage & Message.LocationMessage,
-  ) {
-    let address = '';
-    let lat: number | undefined;
-    let lon: number | undefined;
-
-    if ('location' in message && message.location) {
-      lat = message.location.latitude;
-      lon = message.location.longitude;
-      address = `GPS Location: ${lat}, ${lon}`; // Or reverse geocode if desired
-    } else if ('text' in message && message.text) {
-      address = message.text.trim();
-    }
-
-    if (!address || address.length < 5) {
-      await ctx.reply(
-        'Please enter a valid address (at least 5 characters) or share your location.',
-      );
-      return;
-    }
-
-    session.address = address;
-    session.locationLat = lat;
-    session.locationLon = lon;
-    session.step = 'complete';
-    this.sessions.set(chatId, session);
-
-    try {
-      await this.customerService.create({
-        telegramId: ctx.from!.id,
-        fullName: session.fullName!,
-        phone: session.phone!,
-        address: session.address,
-        locationLat: session.locationLat,
-        locationLon: session.locationLon,
-        skinTypeId: session.skinTypeId ?? null,
-        telegramUsername:
-          session.telegramUsername ?? ctx.from?.username ?? null,
-      });
-
-      this.sessions.delete(chatId);
-
-      const usernameLine = session.telegramUsername
-        ? `Username: @${session.telegramUsername}\n`
-        : '';
-
-      await ctx.reply(
-        `You are all set, ${session.fullName}! \n\n` +
-          `Here is a summary of your registration:\n\n` +
-          `Name: ${session.fullName}\n` +
-          usernameLine +
-          `Phone: ${session.phone}\n` +
-          `Skin type: ${session.skinTypeId ? 'Saved' : 'Not specified'}\n` +
-          `Address: ${address}\n\n` +
-          `Welcome to the Medaf Skin Care family! We will keep you updated on ` +
-          `new arrivals, offers, and skincare tips. `,
-        { reply_markup: this.userKeyboard(ctx.from?.id) },
-      );
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      this.logger.error(`Failed to save customer chatId=${chatId}: ${msg}`);
-
-      await ctx.reply(
-        `Sorry, something went wrong while saving your details. ` +
-          `Please try again by sending /start.`,
-        { reply_markup: { remove_keyboard: true } },
-      );
-
-      this.sessions.delete(chatId);
-    }
   }
 }

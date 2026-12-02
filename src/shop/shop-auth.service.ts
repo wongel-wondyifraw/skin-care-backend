@@ -2,19 +2,43 @@ import {
   BadRequestException,
   ForbiddenException,
   Injectable,
+  Logger,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { CustomerService } from '../customer/customer.service.js';
-import { customerInitials } from './telegram-webapp.js';
+import type { Customer } from '../customer/customer.entity.js';
+import { TelegramService } from '../telegram/telegram.service.js';
+import {
+  customerInitials,
+  validateTelegramWebAppInitData,
+} from './telegram-webapp.js';
 import type { CustomerJwtPayload } from './customer-jwt.strategy.js';
+
+/** Same fields the bot used to collect in chat — no schema changes. */
+export type ShopRegistrationInput = {
+  telegramId?: number;
+  initData?: string;
+  fullName: string;
+  telegramUsername?: string | null;
+  phone: string;
+  address: string;
+  locationLat?: number | null;
+  locationLon?: number | null;
+};
+
+export const NOT_REGISTERED_MESSAGE =
+  'You are not registered yet. Complete the short sign-up to start shopping.';
 
 @Injectable()
 export class ShopAuthService {
+  private readonly logger = new Logger(ShopAuthService.name);
+
   constructor(
     private readonly config: ConfigService,
     private readonly jwtService: JwtService,
     private readonly customerService: CustomerService,
+    private readonly telegramService: TelegramService,
   ) {}
 
   private customerSecret() {
@@ -33,11 +57,93 @@ export class ShopAuthService {
 
     const customer = await this.customerService.findByTelegramId(telegramId);
     if (!customer) {
-      throw new ForbiddenException(
-        'Please finish registration in the Medaf bot with /start before browsing products.',
+      // 403 tells the Mini App to show the registration wizard.
+      throw new ForbiddenException(NOT_REGISTERED_MESSAGE);
+    }
+
+    return this.issueSession(customer);
+  }
+
+  /**
+   * Registers a customer from the Mini App wizard. When Telegram initData is
+   * sent it is verified and its user id wins over any id in the body.
+   * Re-registering an existing Telegram account just signs it in.
+   */
+  async register(input: ShopRegistrationInput) {
+    let telegramId = Number(input.telegramId);
+    let tgUsername: string | undefined;
+
+    if (input.initData?.trim()) {
+      const { user } = validateTelegramWebAppInitData(
+        input.initData,
+        this.config.get<string>('TELEGRAM_BOT_TOKEN') ?? '',
+      );
+      telegramId = user.id;
+      tgUsername = user.username;
+    }
+
+    if (!Number.isFinite(telegramId) || telegramId <= 0) {
+      throw new BadRequestException(
+        'Open this page from the Medaf Telegram bot to register.',
       );
     }
 
+    const existing = await this.customerService.findByTelegramId(telegramId);
+    if (existing) return this.issueSession(existing);
+
+    const fullName = input.fullName.trim().replace(/\s+/g, ' ');
+    const phone = input.phone.trim();
+    const address = input.address.trim();
+    const username =
+      (input.telegramUsername ?? '').trim().replace(/^@/, '') ||
+      tgUsername ||
+      null;
+
+    if (fullName.length < 2) {
+      throw new BadRequestException('Please enter your full name.');
+    }
+    if (phone.replace(/\D/g, '').length < 7) {
+      throw new BadRequestException('Please enter a valid phone number.');
+    }
+    if (address.length < 5) {
+      throw new BadRequestException('Please enter your delivery address.');
+    }
+    if (username && !/^[a-zA-Z0-9_]{5,32}$/.test(username)) {
+      throw new BadRequestException(
+        'Telegram username must be 5–32 letters, numbers or underscores.',
+      );
+    }
+
+    const hasPin =
+      Number.isFinite(input.locationLat) && Number.isFinite(input.locationLon);
+
+    const created = await this.customerService.create({
+      telegramId,
+      fullName,
+      phone,
+      address,
+      skinTypeId: null,
+      telegramUsername: username,
+      locationLat: hasPin ? Number(input.locationLat) : null,
+      locationLon: hasPin ? Number(input.locationLon) : null,
+    });
+
+    // Reload with relations so the session payload matches login.
+    const customer =
+      (await this.customerService.findByTelegramId(telegramId)) ?? created;
+
+    // Swap the bot's "Register" button for "Order Now" (best effort).
+    void this.telegramService
+      .sendRegistrationWelcome(telegramId, customer.fullName)
+      .catch((err: unknown) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.logger.warn(`Welcome message failed: ${msg}`);
+      });
+
+    return this.issueSession(customer);
+  }
+
+  private async issueSession(customer: Customer) {
     const payload: CustomerJwtPayload = {
       sub: customer.id,
       telegramId: Number(customer.telegramId),
