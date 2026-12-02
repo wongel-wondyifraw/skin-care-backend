@@ -65,6 +65,28 @@ export class ShopAuthService {
   }
 
   /**
+   * Name and @username of the Telegram account opening the Mini App,
+   * fetched from Telegram by the bot (the keyboard "Register" button does
+   * not pass Telegram profile data to the page).
+   */
+  async telegramProfile(telegramIdRaw: number | string | undefined) {
+    const telegramId = Number(telegramIdRaw);
+    if (!Number.isFinite(telegramId) || telegramId <= 0) {
+      throw new BadRequestException('A valid Telegram user id is required');
+    }
+    const profile = await this.telegramService.getUserProfile(telegramId);
+    if (!profile) {
+      return {
+        available: false,
+        firstName: null,
+        lastName: null,
+        username: null,
+      };
+    }
+    return { available: true, ...profile };
+  }
+
+  /**
    * Registers a customer from the Mini App wizard. When Telegram initData is
    * sent it is verified and its user id wins over any id in the body.
    * Re-registering an existing Telegram account just signs it in.
@@ -94,12 +116,15 @@ export class ShopAuthService {
     const fullName = input.fullName.trim().replace(/\s+/g, ' ');
     const phone = input.phone.trim();
     const address = input.address.trim();
-    // Username comes from the Telegram account itself: the verified initData
-    // value wins; the body value is only a fallback (e.g. browser testing).
-    const username =
-      tgUsername?.trim() ||
-      (input.telegramUsername ?? '').trim().replace(/^@/, '') ||
-      null;
+    // Username is shared from the Telegram account, never typed: take it from
+    // verified initData, else confirm the shared one with Telegram itself.
+    const requested = (input.telegramUsername ?? '').trim().replace(/^@/, '');
+    let username: string | null = tgUsername?.trim() || null;
+    if (!username && requested) {
+      const profile = await this.telegramService.getUserProfile(telegramId);
+      // If Telegram can't be reached, keep what the wizard shared.
+      username = profile ? profile.username : requested;
+    }
 
     if (fullName.length < 2) {
       throw new BadRequestException('Please enter your full name.');

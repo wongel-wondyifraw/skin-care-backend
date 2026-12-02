@@ -19,6 +19,31 @@ export class TelegramService {
   ) {}
 
   /**
+   * Public profile of a Telegram user who has started the bot (name and
+   * @username), read straight from Telegram so it can't be faked.
+   * Returns null when Telegram can't be reached or the user is unknown.
+   */
+  async getUserProfile(telegramId: number): Promise<{
+    firstName: string | null;
+    lastName: string | null;
+    username: string | null;
+  } | null> {
+    try {
+      const chat = await this.bot.telegram.getChat(telegramId);
+      if (chat.type !== 'private') return null;
+      return {
+        firstName: chat.first_name ?? null,
+        lastName: chat.last_name ?? null,
+        username: chat.username ?? null,
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger.warn(`getChat failed for ${telegramId}: ${message}`);
+      return null;
+    }
+  }
+
+  /**
    * After a customer registers in the Mini App, swap the bot's bottom
    * "Register" button for "Order Now" with a short confirmation.
    */

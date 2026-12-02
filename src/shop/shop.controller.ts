@@ -219,6 +219,13 @@ export class ShopController {
     return this.shopAuthService.loginWithTelegramId(body.telegramId as number);
   }
 
+  /** Telegram name + @username for the registration wizard's "Share" button. */
+  @Post('auth/telegram-profile')
+  @HttpCode(HttpStatus.OK)
+  telegramProfile(@Body() body: TelegramAuthDto) {
+    return this.shopAuthService.telegramProfile(body.telegramId);
+  }
+
   /** Mini App registration wizard (replaces the old chat-based sign-up). */
   @Post('auth/register')
   @HttpCode(HttpStatus.OK)
