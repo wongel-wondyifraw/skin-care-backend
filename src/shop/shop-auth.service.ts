@@ -94,9 +94,11 @@ export class ShopAuthService {
     const fullName = input.fullName.trim().replace(/\s+/g, ' ');
     const phone = input.phone.trim();
     const address = input.address.trim();
+    // Username comes from the Telegram account itself: the verified initData
+    // value wins; the body value is only a fallback (e.g. browser testing).
     const username =
+      tgUsername?.trim() ||
       (input.telegramUsername ?? '').trim().replace(/^@/, '') ||
-      tgUsername ||
       null;
 
     if (fullName.length < 2) {
