@@ -45,6 +45,19 @@ async function bootstrap() {
     credentials: true,
   });
 
+  // API data must never be cached. cPanel/LiteSpeed adds
+  // "Cache-Control: public, max-age=2592000" to responses that have none,
+  // which made browsers show deleted products and stale stock for 30 days.
+  app.use((req: express.Request, res: express.Response, next: express.NextFunction) => {
+    const url = req.originalUrl || req.url;
+    if (url.startsWith('/api/') && !url.startsWith('/api/uploads')) {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+    }
+    next();
+  });
+
   // Local storage: ensure uploads directory and subdirectories exist
   const uploadsDir = path.join(process.cwd(), 'uploads');
   fs.mkdirSync(path.join(uploadsDir, 'products'), { recursive: true });
