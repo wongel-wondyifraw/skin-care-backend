@@ -24,6 +24,7 @@ import { SettingsService } from '../settings/settings.service.js';
 import { VerifyEtService } from '../payment/verify-et.service.js';
 import { GeminiService } from '../telegram/gemini.service.js';
 import { effectiveUnitPrice } from '../product/product-pricing.js';
+import { syncVariantStockTotal } from '../product/product-stock.js';
 
 export interface PaginatedResult<T> {
   items: T[];
@@ -593,6 +594,16 @@ export class OrderService implements OnModuleInit {
     }
 
     const savedId = await this.dataSource.transaction(async (em) => {
+      if (!data.variantId) {
+        const hasOptions = await em.count(ProductVariant, {
+          where: { productId: data.productId },
+        });
+        if (hasOptions > 0) {
+          throw new BadRequestException(
+            'Choose an option (color, size…) for this product before ordering.',
+          );
+        }
+      }
       if (data.variantId) {
         const variantReserved = await em
           .createQueryBuilder()
@@ -610,12 +621,7 @@ export class OrderService implements OnModuleInit {
           );
         }
 
-        await em
-          .createQueryBuilder()
-          .update(Product)
-          .set({ stock: () => `stock - ${quantity}` })
-          .where('id = :id', { id: data.productId })
-          .execute();
+        await syncVariantStockTotal(em, data.productId);
       } else {
         const reserved = await em
           .createQueryBuilder()
@@ -1443,18 +1449,7 @@ export class OrderService implements OnModuleInit {
     const qty = Math.max(1, order.quantity ?? 1);
 
     if (status === 'cancelled' && order.stockReserved) {
-      if (order.variantId) {
-        await this.variantRepository.increment(
-          { id: order.variantId },
-          'stock',
-          qty,
-        );
-      }
-      await this.productRepository.increment(
-        { id: order.productId },
-        'stock',
-        qty,
-      );
+      await this.releaseReservedStock(order, qty);
       order.stockReserved = false;
     }
 
@@ -1466,15 +1461,17 @@ export class OrderService implements OnModuleInit {
           .set({ stock: () => `GREATEST(stock - ${qty}, 0)` })
           .where('id = :id', { id: order.variantId })
           .execute();
-      }
-      const deducted = await this.productRepository
-        .createQueryBuilder()
-        .update(Product)
-        .set({ stock: () => `GREATEST(stock - ${qty}, 0)` })
-        .where('id = :id', { id: order.productId })
-        .execute();
-      if (!deducted.affected) {
-        throw new NotFoundException(`Product for order ${id} was not found`);
+        await syncVariantStockTotal(this.dataSource, order.productId);
+      } else {
+        const deducted = await this.productRepository
+          .createQueryBuilder()
+          .update(Product)
+          .set({ stock: () => `GREATEST(stock - ${qty}, 0)` })
+          .where('id = :id', { id: order.productId })
+          .execute();
+        if (!deducted.affected) {
+          throw new NotFoundException(`Product for order ${id} was not found`);
+        }
       }
     }
 
@@ -1712,14 +1709,37 @@ export class OrderService implements OnModuleInit {
     if (!order) {
       throw new NotFoundException(`Order with ID ${id} not found`);
     }
-    if (order.status === 'pending' && order.stockReserved) {
-      await this.productRepository.increment(
-        { id: order.productId },
-        'stock',
-        Math.max(1, order.quantity ?? 1),
-      );
+    // Delivered orders keep their deduction; cancelled ones already gave it back.
+    if (order.stockReserved && order.status !== 'delivered') {
+      await this.releaseReservedStock(order, Math.max(1, order.quantity ?? 1));
     }
     await this.orderRepository.delete(id);
+  }
+
+  /** Puts reserved units back on the variant (or product) they came from. */
+  private async releaseReservedStock(
+    order: Pick<Order, 'productId' | 'variantId'>,
+    qty: number,
+  ): Promise<void> {
+    if (order.variantId) {
+      const restored = await this.variantRepository.increment(
+        { id: order.variantId },
+        'stock',
+        qty,
+      );
+      if (restored.affected) {
+        await syncVariantStockTotal(this.dataSource, order.productId);
+        return;
+      }
+      // The option was deleted since — fall back to the product total.
+    }
+    await this.productRepository.increment(
+      { id: order.productId },
+      'stock',
+      qty,
+    );
+    // Products that still have options keep total = sum of options.
+    await syncVariantStockTotal(this.dataSource, order.productId);
   }
 
   async count(): Promise<number> {

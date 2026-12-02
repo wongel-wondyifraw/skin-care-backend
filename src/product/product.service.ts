@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, ILike, In, Repository } from 'typeorm';
+import { reconcileAllVariantStockTotals } from './product-stock.js';
 import { Product } from './product.entity';
 import { ProductVariant, VariantType } from './product-variant.entity';
 import { SkinType } from '../skin-type/skin-type.entity';
@@ -37,6 +38,12 @@ export interface ProductListQuery {
 
 export type VariantInput = {
   id?: string;
+  /**
+   * Stock the admin form showed when it was opened. When present, only the
+   * admin's change (stock - stockBase) is applied, so units reserved by
+   * orders placed while the form was open are not overwritten.
+   */
+  stockBase?: number;
   label: string;
   variantType?: VariantType;
   colorHex?: string | null;
@@ -57,6 +64,8 @@ export type ProductWriteInput = {
   skinTypeId?: string | null;
   skinTypeIds?: string[];
   stock?: number;
+  /** See VariantInput.stockBase — same idea for products without variants. */
+  stockBase?: number;
   price?: number;
   discountPercent?: number;
   hasVariants?: boolean;
@@ -64,6 +73,24 @@ export type ProductWriteInput = {
   /** false = general merchandise (no skin types). Defaults to true. */
   isSkincare?: boolean;
 };
+
+/**
+ * New stock after an admin edit. With a base (the value the form showed),
+ * apply only the admin's change on top of the current stock.
+ */
+function applyStockEdit(
+  current: number | null | undefined,
+  requested: number | undefined,
+  base: number | undefined,
+): number {
+  const next = Math.max(0, Math.floor(Number(requested) || 0));
+  const baseNum = Number(base);
+  if (base === undefined || base === null || !Number.isFinite(baseNum)) {
+    return next;
+  }
+  const delta = next - Math.floor(baseNum);
+  return Math.max(0, Math.floor(Number(current) || 0) + delta);
+}
 
 @Injectable()
 export class ProductService implements OnModuleInit {
@@ -176,6 +203,12 @@ export class ProductService implements OnModuleInit {
       await this.dataSource.query(`
         CREATE INDEX IF NOT EXISTS "IDX_product_variants_productId" ON product_variants ("productId")
       `);
+      const repaired = await reconcileAllVariantStockTotals(this.dataSource);
+      if (repaired > 0) {
+        this.logger.log(
+          `Re-synced stock totals with variants for ${repaired} product(s)`,
+        );
+      }
     } catch (err) {
       this.logger.warn(
         `Product schema ensure skipped/failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -645,7 +678,7 @@ export class ProductService implements OnModuleInit {
             if (v.image !== undefined) match.image = v.image ?? null;
             if (v.assetId !== undefined) match.assetId = v.assetId ?? null;
             match.priceAdjustment = Number(v.priceAdjustment) || 0;
-            match.stock = Math.max(0, Math.floor(Number(v.stock) || 0));
+            match.stock = applyStockEdit(match.stock, v.stock, v.stockBase);
             match.sortOrder = v.sortOrder ?? idx;
             return match;
           }
@@ -673,11 +706,11 @@ export class ProductService implements OnModuleInit {
         await this.variantRepository.delete({ productId: product.id });
         product.variants = [];
         if (data.stock !== undefined) {
-          product.stock = data.stock;
+          product.stock = Math.max(0, Math.floor(Number(data.stock) || 0));
         }
       }
     } else if (!product.hasVariants && data.stock !== undefined) {
-      product.stock = data.stock;
+      product.stock = applyStockEdit(product.stock, data.stock, data.stockBase);
     }
 
     await this.productRepository.save(product);

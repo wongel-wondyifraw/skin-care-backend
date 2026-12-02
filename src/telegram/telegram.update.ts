@@ -553,6 +553,17 @@ export class TelegramUpdate {
       return;
     }
 
+    // Products with options (color, size…) are ordered in the shop, where the
+    // customer picks options and their stock is reserved per option.
+    if (product.variants?.length) {
+      await ctx.reply(
+        `"${product.name}" comes in several options. Tap "Order Now" below ` +
+          `to choose your options and quantities in the shop.`,
+        { reply_markup: this.userKeyboard(ctx.from?.id) },
+      );
+      return;
+    }
+
     if (product.stock <= 0) {
       await ctx.reply(
         `Thanks! We'll notify you when "${product.name}" is back in stock.`,
