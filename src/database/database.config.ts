@@ -90,9 +90,16 @@ export function buildTypeOrmOptions(
     // Shared hosting caps connections server-wide; keep the pool small and
     // hand idle connections back quickly so sleeping/extra app processes
     // don't hold slots ("remaining connection slots are reserved…").
+    // On a shared server other accounts can use up every slot. DB_POOL_MIN
+    // keeps that many connections open once made, so the app holds its own
+    // seats instead of giving them back and being refused later.
     extra: {
       max: int(get('DB_POOL_MAX'), 10),
-      min: 0,
+      min: Math.min(
+        Math.max(0, Math.floor(Number(get('DB_POOL_MIN') ?? 0)) || 0),
+        int(get('DB_POOL_MAX'), 10),
+      ),
+      keepAlive: true,
       idleTimeoutMillis: int(get('DB_IDLE_TIMEOUT_MS'), 10_000),
       connectionTimeoutMillis: int(get('DB_CONNECT_TIMEOUT_MS'), 15_000),
       application_name: 'medaf-backend',

@@ -1,6 +1,6 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { DataSource, Repository } from 'typeorm';
 import { Product } from './product/product.entity.js';
 import { Category } from './category/category.entity.js';
 import { SkinType } from './skin-type/skin-type.entity.js';
@@ -20,10 +20,31 @@ export class AppService {
     private readonly customerRepository: Repository<Customer>,
     @InjectRepository(Order)
     private readonly orderRepository: Repository<Order>,
+    private readonly dataSource: DataSource,
   ) {}
 
-  getHealth() {
-    return { status: 'ok', uptime: process.uptime() };
+  /**
+   * Liveness + database check. The apps poll this while showing the
+   * "reconnecting" banner, so it must fail (503) when Postgres is full.
+   */
+  async getHealth() {
+    let database = true;
+    try {
+      await Promise.race([
+        this.dataSource.query('SELECT 1'),
+        new Promise((_, reject) =>
+          setTimeout(() => reject(new Error('timeout')), 4000),
+        ),
+      ]);
+    } catch {
+      database = false;
+    }
+    if (!database) {
+      throw new ServiceUnavailableException(
+        'The server is busy right now. Please try again in a moment.',
+      );
+    }
+    return { status: 'ok', database, uptime: process.uptime() };
   }
 
   async getDashboardSummary() {
